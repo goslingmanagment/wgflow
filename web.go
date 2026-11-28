@@ -2144,9 +2144,10 @@ func (s *webServer) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 // clientConfigured reports whether a client name is declared anywhere: in
-// clients.yaml or as a "### Client <name>" comment in the WireGuard config
-// (the same convention ClientMap.Load keys on). Configured-but-silent devices
-// must keep answering with zeros, not 404.
+// clients.yaml or as a client comment ("### Client <name>" or wg-easy's
+// "# Client: <name> (<id>)") in the WireGuard config (the same convention
+// ClientMap.Load keys on). Configured-but-silent devices must keep answering
+// with zeros, not 404.
 func (s *webServer) clientConfigured(name string) bool {
 	for _, dev := range s.aliases.Roster() {
 		if dev == name {
@@ -2159,7 +2160,7 @@ func (s *webServer) clientConfigured(name string) bool {
 	}
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "### Client ") && strings.TrimSpace(strings.TrimPrefix(line, "### Client ")) == name {
+		if clientNameFromConfigComment(line) == name {
 			return true
 		}
 	}

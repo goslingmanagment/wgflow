@@ -855,3 +855,21 @@ func TestClientDetailRollupReadsHonorCanceledContext(t *testing.T) {
 		t.Fatalf("clientSeriesWindow error = %v, want context.Canceled", err)
 	}
 }
+
+func TestClientConfiguredRecognizesWgEasyComments(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "wg0.conf")
+	body := "[Interface]\nPrivateKey = x\n\n### Client alice\n[Peer]\nAllowedIPs = 10.0.0.2/32\n\n# Client: bob (42)\n[Peer]\nAllowedIPs = 10.0.0.3/32\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &webServer{wgConfig: cfg}
+	if !s.clientConfigured("alice") {
+		t.Fatal("expected wireguard-install client alice to be configured")
+	}
+	if !s.clientConfigured("bob") {
+		t.Fatal("expected wg-easy client bob to be configured")
+	}
+	if s.clientConfigured("charlie") {
+		t.Fatal("unexpected charlie configured")
+	}
+}
