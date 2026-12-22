@@ -14,7 +14,7 @@
     "svelte": "^5.19.0",
     "svelte-check": "^4.7.1",
     "tailwindcss": "^4.0.0",
-    "vite": "^6.0.7"
+    "vite": "^6.4.6"
   },
   "dependencies": {
     "uplot": "^1.6.31"
