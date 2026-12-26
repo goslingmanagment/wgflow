@@ -1412,11 +1412,11 @@ func (s *webServer) handleClients(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	cutoff := now.Add(-d)
 	startMinute := cutoff.Unix() / 60
-	loggerOK := s.loggerHealthy()
+	heartbeat, loggerOK := s.loggerHeartbeat()
 	// Read totals + cats + per-minute series straight from the binary buckets
 	// (the same fast path as the snapshot) instead of the heavy flow_minute_v1
 	// JSON scan — the board never used the per-target detail that scan produced.
-	snaps, dbErr := s.snapshotWindow(r.Context(), cutoff, now)
+	snaps, latest, dbErr := s.snapshotWindow(r.Context(), cutoff, now)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -1468,7 +1468,10 @@ func (s *webServer) handleClients(w http.ResponseWriter, r *http.Request) {
 		clients = append(clients, c)
 	}
 	sort.Slice(clients, func(i, j int) bool { return clients[i].Total > clients[j].Total })
-	writeJSON(w, map[string]any{"since": d.String(), "logger_ok": loggerOK, "db_ok": dbOK, "clients": clients})
+	writeJSON(w, map[string]any{
+		"since": d.String(), "logger_ok": loggerOK, "db_ok": dbOK, "clients": clients,
+		"as_of": now, "logger_updated_at": heartbeat, "last_traffic_at": latest,
+	})
 }
 
 type apiSnapshotClient struct {
@@ -1504,7 +1507,7 @@ func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	startMinute := cutoff.Unix() / 60
 	loggerOK := s.loggerHealthy()
 
-	snaps, dbErr := s.snapshotWindow(r.Context(), cutoff, now)
+	snaps, _, dbErr := s.snapshotWindow(r.Context(), cutoff, now)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -1580,27 +1583,38 @@ type snapClient struct {
 // snapshotFromRollup keeps the historical error-swallowing signature; handlers
 // use snapshotWindow so an unreadable DB surfaces as db_ok=false, not zeros.
 func (s *webServer) snapshotFromRollup(cutoff, now time.Time) map[string]*snapClient {
-	res, _ := s.snapshotWindow(context.Background(), cutoff, now)
+	res, _, _ := s.snapshotWindow(context.Background(), cutoff, now)
 	return res
 }
 
 // snapshotWindow reads per-client minute totals (zero-filled series + down/up
 // + >100KB/>1MB minute counts) and per-client category sums straight from the
 // binary buckets — one bbolt open, no JSON-target scan.
-func (s *webServer) snapshotWindow(ctx context.Context, cutoff, now time.Time) (map[string]*snapClient, error) {
+func (s *webServer) snapshotWindow(ctx context.Context, cutoff, now time.Time) (map[string]*snapClient, *time.Time, error) {
 	res := map[string]*snapClient{}
 	startMin := cutoff.Unix() / 60
 	endMin := now.Unix() / 60
 	n := int(endMin - startMin + 1)
 	if n <= 0 {
-		return res, nil
+		return res, nil, nil
 	}
 	db, err := openRollupReadOnly(s.rollupPath)
 	if err != nil {
-		return res, err
+		return res, nil, err
 	}
 	defer db.Close()
+	var latest *time.Time
 	err = db.View(func(tx *bolt.Tx) error {
+		// The last compact key gives the latest traffic minute even when
+		// the selected window is quiet. Do not scan older detail records.
+		if bucket := tx.Bucket(rollupClientBucket); bucket != nil {
+			k, _ := bucket.Cursor().Last()
+			prefix, _, ok := strings.Cut(string(k), "\t")
+			if minute, err := strconv.ParseInt(prefix, 10, 64); ok && err == nil && minute > 0 && minute <= endMin {
+				t := time.Unix(minute*60, 0).UTC()
+				latest = &t
+			}
+		}
 		if err := scanMinuteKeyRange(ctx, tx, rollupClientBucket, startMin, endMin, func(m int64, name string, v []byte) {
 			idx := int(m - startMin)
 			if idx < 0 || idx >= n {
@@ -1629,6 +1643,9 @@ func (s *webServer) snapshotWindow(ctx context.Context, cutoff, now time.Time) (
 		}
 		return nil
 	})
+	if err != nil {
+		return res, nil, err
+	}
 	for _, sc := range res {
 		for _, b := range sc.series {
 			if b > significantMinuteBytes {
@@ -1639,7 +1656,7 @@ func (s *webServer) snapshotWindow(ctx context.Context, cutoff, now time.Time) (
 			}
 		}
 	}
-	return res, err
+	return res, latest, nil
 }
 
 // encryptedDNSNames are SNIs that identify well-known DoH/DoT resolvers, plus
@@ -1821,15 +1838,23 @@ func (s *webServer) lastDNSByClientContext(ctx context.Context, cutoff time.Time
 // the classifier can gate SILENT on it (an outage must never read as quiet).
 // Mirrors the frontend's 90s staleness threshold.
 func (s *webServer) loggerHealthy() bool {
+	_, ok := s.loggerHeartbeat()
+	return ok
+}
+
+func (s *webServer) loggerHeartbeat() (*time.Time, bool) {
 	b, err := os.ReadFile(filepath.Join(s.logDir, "stats.json"))
 	if err != nil {
-		return false
+		return nil, false
 	}
 	var st RuntimeStats
 	if json.Unmarshal(b, &st) != nil || st.UpdatedAt.IsZero() {
-		return false
+		return nil, false
 	}
-	return time.Since(st.UpdatedAt) < loggerHeartbeatMax
+	age := time.Since(st.UpdatedAt)
+	// Allow a small clock adjustment, but never let a future heartbeat
+	// keep a stopped logger healthy for hours.
+	return &st.UpdatedAt, age >= -5*time.Second && age < loggerHeartbeatMax
 }
 
 // seriesByClient returns a zero-filled per-minute byte total (download+upload)

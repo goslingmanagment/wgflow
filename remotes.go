@@ -126,6 +126,7 @@ func newRemoteServer(name string, target *url.URL, password string) *remoteServe
 }
 
 type apiServer struct {
+	Label string `json:"label,omitempty"`
 	Name  string `json:"name"`
 	Local bool   `json:"local"`
 }
@@ -141,6 +142,12 @@ func (s *webServer) handleServers(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, rs := range s.remotes {
 		out.Servers = append(out.Servers, apiServer{Name: rs.name})
+	}
+	// Display labels never participate in URLs, password lookup or routing.
+	if s.aliases != nil {
+		for i, server := range out.Servers {
+			out.Servers[i].Label = strings.TrimSpace(s.aliases.serverLabels[server.Name])
+		}
 	}
 	writeJSON(w, out)
 }

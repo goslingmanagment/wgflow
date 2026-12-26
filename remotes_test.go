@@ -96,11 +96,11 @@ func TestPanelOnlyListsRemotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &webServer{name: "panel", remotes: remotes, panelOnly: true}
+	s := &webServer{name: "panel", remotes: remotes, panelOnly: true, aliases: &AliasConfig{serverLabels: map[string]string{"a": "Сервер A"}}}
 	rec := httptest.NewRecorder()
 	s.handleServers(rec, httptest.NewRequest("GET", "/api/servers", nil))
 	var list apiServers
-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Servers) != 1 || list.Servers[0].Name != "a" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Servers) != 1 || list.Servers[0].Name != "a" || list.Servers[0].Label != "Сервер A" {
 		t.Fatalf("panel-only /api/servers: %s", rec.Body)
 	}
 }

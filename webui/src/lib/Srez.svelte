@@ -11,7 +11,7 @@
   // text. Verdicts are refused-as-confident when logger_ok is false.
   // `names` is a comma-joined string (not an array) so an unchanged client list
   // compares equal across refresh ticks and doesn't refire the load effect.
-  let { open = false, onClose = () => {}, names = '' } = $props()
+  let { open = false, onClose = () => {}, names = '', server = '' } = $props()
 
   let win = $state('5m')
   let copied = $state(false)
@@ -128,6 +128,7 @@
     if (!snap) return ''
     const out = []
     if (!snap.logger_ok) out.push('⚠ ЛОГГЕР НЕ ПОДТВЕРЖДЁН — выводы ненадёжны, тишина не доказана.', '')
+    if (server) out.push('Сервер · ' + server)
     out.push(`Срез на ${hhmmMSK(snap.generated_at)} МСК, последние ${windowLabel(snapWin)}.`, '')
     const groups = {}
     // person comes from the server (clients.yaml or its prefix fallback)

@@ -46,7 +46,8 @@
       justify-content: flex-start;
     }
     .seg button {
-      padding: 7px 13px;
+      flex: 1 0 auto;
+      padding: 7px 6px;
       font-size: 13px;
     }
   }

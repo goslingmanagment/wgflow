@@ -11,14 +11,18 @@
   import VerdictBadge from '../lib/VerdictBadge.svelte'
   import InfoTip from '../lib/InfoTip.svelte'
   import Srez from '../lib/Srez.svelte'
-  import { clientHref, onServer, servers } from '../lib/server.svelte.js'
+  import { clientHref, onServer, serverLabel, servers } from '../lib/server.svelte.js'
+  import { sourceStatus } from '../lib/sourceStatus.js'
+  import ServerCard from '../lib/ServerCard.svelte'
+
+  let { scope = '', clock } = $props()
 
   const EDNS_TIP = 'Клиент использует шифрованный DNS (DoH/DoT) — DNS-журнал неполон, атрибуция доменов может занижаться.'
 
   let search = $state('')
   let sort = $state('total')
   let srezOpen = $state(false)
-  // Several servers: one board with every server's clients (no switching);
+  // One snapshot per server. The URL filters rows without new requests;
   // each device carries its server, and its link pins that server (clientHref).
   const multi = servers.list.length > 1
   // One resource per server (the list is fixed once the page mounts): each loads,
@@ -27,41 +31,45 @@
   const sources = (multi ? servers.list.map((s) => s.name) : [servers.current]).map((server) => ({ server, res: createResource() }))
   const single = sources[0].res
 
+  let lastWindow
   $effect(() => {
     trackRefreshTick()
     const q = '/api/clients?since=' + ui.since
-    for (const { server, res } of sources) res.load(multi ? onServer(server, q) : q)
+    for (const { server, res } of sources) {
+      // Retain a failed refresh, never a response from a different window.
+      if (lastWindow !== ui.since) res.reset()
+      res.load(multi ? onServer(server, q) : q)
+    }
+    lastWindow = ui.since
   })
 
-  // One shape for one or many servers. `failed`: servers whose latest load
-  // failed (rows kept as of `at` when an earlier load succeeded); `pending`:
-  // servers still on their first load. Logger/rollup outages are per server.
+  const cards = $derived(sources.map(({ server, res }) => ({ server, res, status: sourceStatus(res, clock) })))
+  const visible = $derived(cards.filter((s) => !scope || s.server === scope))
+  const ready = $derived(cards.filter((s) => s.status === 'live').length)
   const data = $derived.by(() => {
-    if (!sources.some((s) => s.res.data)) return null
-    const out = { clients: [], failed: [], pending: [], loggerDown: [], dbDown: [] }
-    for (const { server, res } of sources) {
-      const v = res.data
-      if (res.err) out.failed.push({ server, err: res.err, at: v ? res.lastUpdatedAt : null })
-      else if (!v) out.pending.push(server)
-      if (!v) continue
-      const loggerOk = v.logger_ok !== false
-      if (!loggerOk) out.loggerDown.push(server)
-      if (v.db_ok === false) out.dbDown.push(server)
-      for (const c of v.clients || []) out.clients.push({ ...c, server, loggerOk })
+    if (!visible.some((s) => s.res.data)) return null
+    const clients = []
+    for (const { server, res, status } of visible) {
+      const current = status === 'live'
+      for (const c of res.data?.clients || []) {
+        // Old totals stay visible with their timestamp, but old activity
+        // classifications must not read as a current activity or silence.
+        clients.push({ ...c, server, loggerOk: current, verdict: current ? c.verdict : {
+          status: 'unknown', reasons: ['Нет актуальных данных с сервера'],
+        } })
+      }
     }
-    return out
+    return { clients }
   })
-  // The page-level error: no server has produced any data and every one failed.
-  const loadErr = $derived(sources.every((s) => s.res.err && !s.res.data) ? sources[0].res.err : null)
+  const loadErr = $derived(visible.every((s) => s.res.err) ? visible[0].res.err : null)
   const rowKey = (c) => c.server + '\u0000' + c.name
-  const onList = (list) => (multi && list.length ? ' (' + list.join(', ') + ')' : '')
 
   let manualOpen = $state(new Set())
 
   const rows = $derived.by(() => {
     const needle = search.trim().toLowerCase()
     let r = (data?.clients || []).filter(
-      (c) => !needle || c.name.toLowerCase().includes(needle) || (c.person || '').toLowerCase().includes(needle) || (multi && c.server.toLowerCase().includes(needle)),
+      (c) => !needle || c.name.toLowerCase().includes(needle) || (c.person || '').toLowerCase().includes(needle) || (multi && (c.server.toLowerCase().includes(needle) || serverLabel(c.server).toLowerCase().includes(needle))),
     )
     r = [...r].sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : b.total - a.total))
     return r
@@ -122,63 +130,79 @@
 </script>
 
 <div class="head">
-  <h1 class="serif">Clients <HealthPill /></h1>
+  <h1 class="serif">Клиенты
+    {#if multi}
+      <span class="count" class:partial={ready < cards.length}>Свежие данные · {ready}/{cards.length}</span>
+    {:else}
+      <HealthPill />
+    {/if}
+  </h1>
   <div class="tools">
-    <button class:on={sort === 'total'} onclick={() => (sort = 'total')}>volume</button>
-    <button class:on={sort === 'name'} onclick={() => (sort = 'name')}>name</button>
-    <span class="srch"><Icon name="search" size={15} /><input placeholder="find client" bind:value={search} /></span>
+    <button class:on={sort === 'total'} onclick={() => (sort = 'total')}>По трафику</button>
+    <button class:on={sort === 'name'} onclick={() => (sort = 'name')}>По имени</button>
+    <span class="srch"><Icon name="search" size={15} /><input placeholder="Поиск" aria-label="Поиск по клиенту или серверу" bind:value={search} /></span>
     <!-- Срез reads one server: the one selected in the header. -->
-    <button class="srez-btn" onclick={() => (srezOpen = true)} title={multi ? 'Срез по серверу из шапки' : ''}>Срез{multi ? ' · ' + servers.current : ''}</button>
+    <button class="srez-btn" onclick={() => (srezOpen = true)}>Срез{multi ? ' · ' + serverLabel(servers.current) : ''}</button>
   </div>
 </div>
+
+{#if multi}
+  <nav class="fleet" aria-label="Фильтр по серверу">
+    {#each cards as card (card.server)}
+      <ServerCard {...card} selected={card.server === scope} since={ui.since} />
+    {/each}
+  </nav>
+{/if}
 
 <!-- names as a pre-joined string: a fresh array every refresh would retrigger
      the Срез effect (double /api/snapshot per tick); an equal string doesn't. -->
 <!-- Срез reads the selected server, so it gets that server's devices only. -->
-<Srez
-  open={srezOpen}
-  onClose={() => (srezOpen = false)}
-  names={(data?.clients || [])
-    .filter((c) => c.server === servers.current)
-    .map((c) => c.name)
-    .join(',')}
-/>
+{#key servers.current}
+  <Srez
+    open={srezOpen}
+    server={multi ? serverLabel(servers.current) : ''}
+    onClose={() => (srezOpen = false)}
+    names={(data?.clients || [])
+      .filter((c) => c.server === servers.current)
+      .map((c) => c.name)
+      .join(',')}
+  />
+{/key}
 
 {#if loadErr && !data}
-  <p class="err">Couldn't load clients. Is <code>wgflow web</code> running? ({loadErr})</p>
+  <p class="err">Не удалось загрузить список клиентов ({loadErr}).</p>
 {:else if !data}
-  <p class="dim">Loading…</p>
+  <p class="dim">Загрузка клиентов…</p>
 {:else}
   {#if !multi && single.stale}
     <StaleBanner lastUpdatedAt={single.lastUpdatedAt} err={single.err} />
   {/if}
-  {#each multi ? data.failed : [] as f (f.server)}
-    <div class="outage" role="alert">
-      ⚠ Сервер {f.server} не ответил ({f.err}){#if f.at}, его строки на {hhmmMSK(new Date(f.at))} МСК{:else}, его клиентов здесь нет{/if}.
-    </div>
+  {#each visible as s (s.server)}
+    {#if s.status === 'down' && multi}
+      <div class="outage" role="alert">
+        {serverLabel(s.server)} не отвечает ({s.res.err}). {#if s.res.data}Данные на {hhmmMSK(new Date(s.res.lastUpdatedAt))} МСК.{:else}Клиенты этого сервера пока не показаны.{/if}
+      </div>
+    {:else if s.status === 'database'}
+      <div class="outage" role="alert">{serverLabel(s.server)} · база трафика недоступна. Объёмы могут быть неполными.</div>
+    {:else if s.status === 'stalled' || s.status === 'stale'}
+      <div class="outage" role="alert">{serverLabel(s.server)} · данные устарели. Активность клиентов неизвестна.</div>
+    {/if}
   {/each}
-  {#if data.dbDown.length}
-    <div class="outage" role="alert">⚠ Rollup DB unavailable{onList(data.dbDown)} — verdicts are unknown and totals may be incomplete.</div>
-  {/if}
   <div class="cnt">
-    <span class="grp">group
-      <button class:on={ui.group === 'person'} onclick={() => setGroup('person')}>person</button>
-      <button class:on={ui.group === 'device'} onclick={() => setGroup('device')}>device</button>
+    <span class="grp">
+      <button class:on={ui.group === 'person'} onclick={() => setGroup('person')}>Люди</button>
+      <button class:on={ui.group === 'device'} onclick={() => setGroup('device')}>Профили</button>
     </span>
-    {#if ui.group === 'person'}· {grouped.length} people · {rows.length} devices{:else}· {rows.length} seen{/if}{#if multi}{' · '}{servers.list.length - data.failed.length - data.pending.length} of {servers.list.length} servers{#if data.pending.length}{' (loading ' + data.pending.join(', ') + ')'}{/if}{/if} · last {ui.since} · classification inferred
+    {#if scope}<a class="clear" href="#/clients">{serverLabel(scope)} ×</a>{/if}
+    {#if ui.group === 'person'}Людей {grouped.length} · {/if}Профилей {rows.length} · за {ui.since}
   </div>
-  {#if data.loggerDown.length}
-    <div class="outage" role="alert">
-      ⚠ Логгер не подтверждён{onList(data.loggerDown)} — нулевые строки могут быть сбоем, не тишиной. Тишина не доказана; проверьте System.
-    </div>
-  {/if}
 
   {#snippet deviceRow(c, sub)}
     <a class="row" class:sub href={clientHref(c.name, c.server)}>
       <div class="nm">
         <span class="dot" style="background:{verdictColor(c.verdict?.status)}"></span>
         <div class="tx">
-          <div class="name">{#if deviceGlyph(c.device_kind)}<span class="dev" title={c.device_kind}>{deviceGlyph(c.device_kind)}</span>{/if}{c.name}{#if multi}<span class="srvtag" title="сервер">{c.server}</span>{/if} <VerdictBadge verdict={c.verdict} loggerOk={c.loggerOk} compact />{#if c.encrypted_dns}
+          <div class="name">{#if deviceGlyph(c.device_kind)}<span class="dev" title={c.device_kind}>{deviceGlyph(c.device_kind)}</span>{/if}{c.name}{#if multi}<span class="srvtag" title={c.server}>{serverLabel(c.server)}</span>{/if} <VerdictBadge verdict={c.verdict} loggerOk={c.loggerOk} compact />{#if c.encrypted_dns}
               <InfoTip text={EDNS_TIP}><span class="edns">DoH/DoT</span></InfoTip>{/if}</div>
           <!-- «doing now»: the SERVICE label when the server has one, with the raw
                host kept in the tooltip so the label can always be checked. -->
@@ -196,7 +220,7 @@
 
   <div class="ledger">
     <div class="rowh">
-      <span>{ui.group === 'person' ? 'Person · device' : 'Client · doing now'}</span><span>net</span><span class="r">rate</span><span class="r">volume</span><span>mix</span>
+      <span>{ui.group === 'person' ? 'Человек · профиль' : 'Профиль · сервис'}</span><span>График</span><span class="r">Скорость</span><span class="r">Объём</span><span>Категории</span>
     </div>
     {#if ui.group === 'person'}
       {#each grouped as g (g.key)}
@@ -206,7 +230,7 @@
               <span class="dot" style="background:{verdictColor(g.verdict?.status)}"></span>
               <div class="tx">
                 <div class="name"><span class="pname serif">{g.person}</span> <VerdictBadge verdict={g.verdict} loggerOk={g.loggerOk} compact /></div>
-                <div class="site"><span class="muted">{g.devices.length} устр. {g.devices.map((d) => deviceGlyph(d.device_kind)).filter(Boolean).join(' ')}{#if multi}{' · ' + g.servers.join(', ')}{/if}{#if g.disagree}{' · устройства расходятся'}{/if}</span></div>
+                <div class="site"><span class="muted">{g.devices.length} устр. {g.devices.map((d) => deviceGlyph(d.device_kind)).filter(Boolean).join(' ')}{#if multi}{' · ' + g.servers.map(serverLabel).join(', ')}{/if}{#if g.disagree}{' · устройства расходятся'}{/if}</span></div>
               </div>
             </div>
             <div class="spk caret">{isOpen(g) ? '▾' : '▸'}</div>
@@ -219,15 +243,27 @@
           {/if}
         </div>
       {/each}
-      {#if grouped.length === 0}<p class="dim pad">No clients in this window.</p>{/if}
+      {#if grouped.length === 0}<p class="dim pad">{search ? 'Ничего не найдено.' : 'Нет профилей за этот период.'}</p>{/if}
     {:else}
       {#each rows as c (rowKey(c))}{@render deviceRow(c, false)}{/each}
-      {#if rows.length === 0}<p class="dim pad">No clients in this window.</p>{/if}
+      {#if rows.length === 0}<p class="dim pad">{search ? 'Ничего не найдено.' : 'Нет профилей за этот период.'}</p>{/if}
     {/if}
   </div>
 {/if}
 
 <style>
+  .fleet {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .count {
+    font: 12px var(--font-sans);
+    color: var(--color-dim);
+  }
+  .count.partial { color: var(--color-warn); }
+  .clear { color: var(--color-accent); padding: 3px 6px; border-radius: 6px; background: var(--color-accent-dim); }
   .head {
     display: flex;
     align-items: center;
@@ -246,6 +282,8 @@
   }
   .tools {
     display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
     align-items: center;
     gap: 8px;
   }
@@ -263,7 +301,7 @@
     color: var(--color-coral);
     border-color: transparent;
   }
-  .srez-btn {
+  .tools .srez-btn {
     background: var(--color-coral);
     color: #fff;
     border: 0;
@@ -273,7 +311,7 @@
     font-size: 13px;
     font-weight: 500;
   }
-  .srez-btn:hover {
+  .tools .srez-btn:hover {
     filter: brightness(1.05);
   }
   .srch {
@@ -366,7 +404,7 @@
   .row,
   .phead {
     display: grid;
-    grid-template-columns: 1fr 56px 84px 84px 118px;
+    grid-template-columns: minmax(0, 1fr) 56px 84px 84px 118px;
     gap: 12px;
     align-items: center;
     padding: 11px 16px;
@@ -439,6 +477,7 @@
     min-width: 0;
   }
   .name {
+    overflow-wrap: anywhere;
     font-weight: 500;
     font-size: 14px;
   }
@@ -506,12 +545,17 @@
      name (+verdict +site) on the left, rate over volume on the right, the
      category mix as a full-width bar underneath; the sparkline is dropped. */
   @media (max-width: 640px) {
+    .fleet { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tools { width: 100%; display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
+    .tools .srez-btn { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+    .tools .srch { min-width: 0; }
+    .tools button { padding: 6px 8px; }
     .rowh {
       display: none;
     }
     .row,
     .phead {
-      grid-template-columns: 1fr auto;
+      grid-template-columns: minmax(0, 1fr) auto;
       column-gap: 12px;
       row-gap: 1px;
       padding: 11px 14px;

@@ -17,6 +17,7 @@ type PersonGroup struct {
 // the device-kind guess. It is intentionally nil-safe: every method works on a
 // nil receiver so callers never have to check whether a config was loaded.
 type AliasConfig struct {
+	serverLabels   map[string]string
 	personByDevice map[string]string
 	kindByDevice   map[string]string
 	people         []PersonGroup
@@ -24,7 +25,8 @@ type AliasConfig struct {
 }
 
 type clientsConfigFile struct {
-	People []struct {
+	ServerLabels map[string]string `yaml:"server_labels"`
+	People       []struct {
 		Display string   `yaml:"display"`
 		Devices []string `yaml:"devices"`
 	} `yaml:"people"`
@@ -57,6 +59,7 @@ func loadAliasConfig(path string) (*AliasConfig, error) {
 		return nil, err
 	}
 	ac := &AliasConfig{
+		serverLabels:   f.ServerLabels,
 		personByDevice: map[string]string{},
 		kindByDevice:   map[string]string{},
 	}
