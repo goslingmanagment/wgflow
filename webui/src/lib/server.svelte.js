@@ -74,3 +74,12 @@ export function apiURL(path) {
   if (!path.startsWith('/api/') || path.startsWith('/api/servers')) return path
   return serverPath(servers.current, path)
 }
+
+// Labels are for people. URLs and saved preferences always use stable IDs.
+export function serverLabel(name) {
+  return servers.list.find((s) => s.name === name)?.label || name
+}
+
+export function boardHref(server = '') {
+  return server ? '#/clients?server=' + encodeURIComponent(server) : '#/clients'
+}

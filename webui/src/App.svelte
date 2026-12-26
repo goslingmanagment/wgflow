@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte'
   import { hhmmssMSK } from './lib/format.js'
   import { maybeAutoRefresh, onStats, onStreamError, refreshHealth, requestRefresh, resetHealth, ui } from './lib/store.svelte.js'
-  import { apiURL, loadServers, servers, setServer } from './lib/server.svelte.js'
+  import { apiURL, boardHref, clientHref, loadServers, serverLabel, servers, setServer } from './lib/server.svelte.js'
   import Icon from './lib/Icon.svelte'
   import Win from './lib/Win.svelte'
   import AutoRefresh from './lib/AutoRefresh.svelte'
@@ -32,7 +32,9 @@
   let route = $state(parse())
   function parse() {
     const h = location.hash.replace(/^#\/?/, '') || 'clients'
-    const [name, param, server] = h.split('/')
+    const [path, query] = h.split('?')
+    const [name, param, server] = path.split('/')
+    if (name === 'clients' && !param) return { name, param: '', server: new URLSearchParams(query).get('server') || '' }
     if (!param) return { name, param: '' }
     try {
       return { name, param: decodeURIComponent(param), server: server ? decodeURIComponent(server) : '' }
@@ -47,7 +49,18 @@
   // Unknown routes render Clients, so highlight the Clients tab for them too.
   const activeNav = $derived(route.name === 'clients' && route.param ? 'clients' : ROUTES[route.name] ? route.name : 'clients')
 
+  const fleet = $derived(Current === Clients && servers.list.length > 1)
+  const scope = $derived(fleet && servers.list.some((s) => s.name === route.server) ? route.server : '')
+  const allServers = $derived(fleet && !scope)
+
+  function switchServer(name) {
+    if (fleet) location.hash = boardHref(name)
+    else if (Current === ClientDetail) location.hash = clientHref(route.param, name)
+    else setServer(name)
+  }
+
   let now = $state(new Date())
+  const clock = $derived(Math.floor(now.getTime() / 5000) * 5000)
   let serversReady = $state(false)
   loadServers().finally(() => {
     setServer(route.server)
@@ -56,7 +69,7 @@
 
   // One live stream per selected server; switching servers reopens it.
   $effect(() => {
-    if (!serversReady) return
+    if (!serversReady || allServers) return
     const url = apiURL('/api/stats/stream')
     // untrack: resetHealth reads health.stats, which every event rewrites; tracked,
     // each event would rerun this effect and reopen the stream.
@@ -80,12 +93,13 @@
 
   onMount(() => {
     const onHash = () => {
+      const prev = route
       route = parse()
       // A device link pins its server (clientHref); set it in the same tick so
       // the page remounts once, already on that server. Unknown names are ignored.
       setServer(route.server)
       // A route change is a page change — don't inherit the old scroll depth.
-      scrollTo(0, 0)
+      if (prev.name !== route.name || prev.param !== route.param) scrollTo(0, 0)
     }
     addEventListener('hashchange', onHash)
     const onVisible = () => {
@@ -94,7 +108,7 @@
     document.addEventListener('visibilitychange', onVisible)
     // 1s heartbeat: advances the wall-clock AND re-derives logger health, so a
     // dead stream/logger decays to stale/down on its own (the old pill never did).
-    const clock = setInterval(() => {
+    const timer = setInterval(() => {
       now = new Date()
       refreshHealth()
       maybeAutoRefresh(document.visibilityState === 'visible')
@@ -102,7 +116,7 @@
     return () => {
       removeEventListener('hashchange', onHash)
       document.removeEventListener('visibilitychange', onVisible)
-      clearInterval(clock)
+      clearInterval(timer)
     }
   })
 </script>
@@ -123,9 +137,10 @@
       <div class="right">
         {#if servers.list.length > 1}
           <label class="srv" title="Сервер, чьи логи показаны">
-            <select value={servers.current} onchange={(e) => setServer(e.currentTarget.value)} aria-label="Сервер">
+            <select value={fleet ? scope : servers.current} onchange={(e) => switchServer(e.currentTarget.value)} aria-label="Сервер">
+              {#if fleet}<option value="">Все серверы</option>{/if}
               {#each servers.list as s}
-                <option value={s.name}>{s.name}</option>
+                <option value={s.name}>{serverLabel(s.name)}</option>
               {/each}
             </select>
           </label>
@@ -133,7 +148,7 @@
         <span class="clock mono" title="Текущее время МСК">{hhmmssMSK(now)}<small>МСК</small></span>
         <div class="winwrap"><Win /></div>
         <AutoRefresh />
-        <HealthPill rate />
+        {#if !allServers}<HealthPill rate />{/if}
       </div>
     </header>
     <main class="main">
@@ -141,10 +156,14 @@
            remounts ClientDetail (fresh data/anchor, and the Ribbon's per-minute
            cache can't leak client A's domains into client B). -->
       {#if serversReady}
-        <!-- Keyed on the server too: every page reloads from scratch for another logger. -->
-        {#key servers.current + '\u0000' + route.param}
-          <Current param={route.param} />
-        {/key}
+        {#if Current === Clients}
+          <!-- Filtering the board reuses all in-flight results and preserves search. -->
+          <Clients {scope} {clock} />
+        {:else}
+          {#key servers.current + '\u0000' + route.param}
+            <Current param={route.param} />
+          {/key}
+        {/if}
       {/if}
     </main>
   </div>
@@ -239,6 +258,7 @@
     min-width: 0;
   }
   .srv select {
+    max-width: 13em;
     background: var(--color-s1);
     border: 1px solid var(--color-border2);
     border-radius: 8px;

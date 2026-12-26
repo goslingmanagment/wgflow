@@ -168,15 +168,32 @@ with their time. Device links carry the server (`#/clients/<name>/<server>`),
 so back/forward, a new tab or a bookmark opens that server's device even when
 another server has a device of the same name.
 
+Select a server card to filter the board, or open `#/clients?server=backup`.
+Select the card again to return to all servers. Cards use the same per-server
+responses as the client rows. The total and graph cover the chosen window.
+The last traffic time comes from the newest retained minute, even outside
+that window. A fresh capture heartbeat means the logger is reporting.
+Peer connectivity requires a separate check. A failed refresh or expired heartbeat
+invalidates cached activity verdicts. Changing the window clears the old rows.
+
+Use `server_labels` in the panel's `--clients-config` to give the local and
+remote servers readable names. Labels do not change links or credentials.
+
+```yaml
+server_labels:
+  nl3: Office
+  backup: Secondary site
+```
+
 A host without its own logger can serve just the switcher: add `--panel-only`
 (the local server is then left out of the list; `--log-dir`/`--rollup` are not
 read). Put it behind a TLS reverse proxy (`proxy_buffering off` for the
 `…/api/stats/stream` locations) and listen on 127.0.0.1.
 
 Keep the remotes on the same wgflow version as the panel (or newer): the UI
-calls their API directly. The panel reaches remotes over plain HTTP unless
-their URL is `https://`; restrict the remotes' port to the panel's address if
-the path between servers is not trusted.
+calls their API directly. For remote links, use HTTPS with a trusted
+certificate or an authenticated SSH tunnel to a loopback-only listener.
+An IP allowlist alone does not encrypt the password or responses.
 
 The password and session cookie travel in cleartext when the panel itself is
 plain HTTP. Keep it reachable only over WireGuard, an SSH tunnel, or a

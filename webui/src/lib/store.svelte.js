@@ -1,4 +1,5 @@
 import { WINDOWS } from './format.js'
+import { CAPTURE_STALE_MS } from './sourceStatus.js'
 
 const UI_PREFS_KEY = 'wgflow.ui'
 const DEFAULT_UI = Object.freeze({ since: '15m', group: 'device', autoRefresh: true })
@@ -96,7 +97,6 @@ export function trackRefreshTick() {
 // confirmed), never as quiet — see the honesty rules in docs/uiux-roadmap.md §6.
 
 const SSE_DEAD_MS = 6_000 // ~3 missed 2s stream ticks => web stream is down
-const CAPTURE_STALE_MS = 90_000 // 3x the 30s stats write cadence => logger stalled
 
 export const health = $state({
   status: 'down', // 'live' | 'stale' | 'down' | 'unknown' (broken timestamps)
@@ -156,7 +156,7 @@ export function refreshHealth() {
   }
   const updAge = now - updMs
   const flushTxt = isFinite(flushMs) ? `флаш ${secs(now - flushMs)}с назад` : 'флаш —'
-  if (updAge > CAPTURE_STALE_MS) {
+  if (updAge < -5000 || updAge >= CAPTURE_STALE_MS) {
     health.status = 'stale'
     health.mbit = null
     health.detail = `тишина не подтверждена — логгер не обновлялся ${secs(updAge)}с (${flushTxt})`

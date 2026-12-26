@@ -557,6 +557,32 @@ func TestClientDetailFoldsSDKRows(t *testing.T) {
 	}
 }
 
+func TestBoardDistinguishesQuietWindowFromStalledLogger(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	last := now.Add(-time.Hour).Truncate(time.Minute)
+	dir := t.TempDir()
+	path := webTestRollup(t, []FlowRecord{{TSEnd: last, Client: "alice", ClientDownloadBytes: 42}})
+	mux := webTestMux(&webServer{logDir: dir, rollupPath: path, aliases: &AliasConfig{roster: []string{"alice"}}})
+
+	for _, elapsed := range []time.Duration{0, -3 * time.Minute, time.Hour} {
+		stamp := now.Add(elapsed)
+		webTestWriteJSONL(t, dir, "stats.json", RuntimeStats{UpdatedAt: stamp})
+		var board struct {
+			Clients []apiClient `json:"clients"`
+			OK      bool        `json:"logger_ok"`
+			Updated time.Time   `json:"logger_updated_at"`
+			Last    time.Time   `json:"last_traffic_at"`
+		}
+		webTestGetJSON(t, mux, "/api/clients?since=5m", &board)
+		if !board.Last.Equal(last) || !board.Updated.Equal(stamp) || board.OK != (elapsed == 0) {
+			t.Fatalf("heartbeat %s: %+v", stamp, board)
+		}
+		if len(board.Clients) != 1 || board.Clients[0].Total != 0 {
+			t.Fatalf("history leaked into quiet window: %+v", board.Clients)
+		}
+	}
+}
+
 func TestBoardNamesServicesAndCountsSDKHosts(t *testing.T) {
 	now := time.Now()
 	base := now.Add(-2 * time.Minute).Truncate(time.Minute)
