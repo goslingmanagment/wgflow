@@ -74,6 +74,7 @@ export function fmtShort(v) {
 export function fmtRate(bytes, seconds) {
   if (!seconds) return '0'
   const mbit = (Number(bytes) * 8) / seconds / 1e6
+  if (mbit > 0 && mbit < .05) return '<0.1'
   return mbit >= 100 ? mbit.toFixed(0) : mbit.toFixed(1)
 }
 
@@ -232,6 +233,8 @@ export const ROLE_LABELS = {
   cdn: 'cdn',
   media: 'медиа',
   sync: 'синхронизация',
+  update: 'обновление',
+  system: 'служебный трафик',
   proxy: 'прокси',
   dns: 'dns',
 }

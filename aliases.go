@@ -83,7 +83,7 @@ func loadAliasConfig(path string) (*AliasConfig, error) {
 	}
 	for dev, kind := range f.DeviceKind {
 		switch strings.TrimSpace(strings.ToLower(kind)) {
-		case "phone", "laptop":
+		case "phone", "laptop", "router":
 			ac.kindByDevice[strings.TrimSpace(dev)] = strings.ToLower(strings.TrimSpace(kind))
 		}
 	}
@@ -111,7 +111,7 @@ func (a *AliasConfig) Person(name string) string {
 	return name
 }
 
-// Kind returns the configured device-kind override ("phone"/"laptop") or "".
+// Kind returns the configured device-kind override ("phone"/"laptop"/"router") or "".
 func (a *AliasConfig) Kind(name string) string {
 	if a == nil {
 		return ""

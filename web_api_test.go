@@ -593,6 +593,7 @@ func TestBoardNamesServicesAndCountsSDKHosts(t *testing.T) {
 	logDir := t.TempDir()
 	// Oldest first in the file; the scan walks it backwards, so api.adjust.com
 	// is the newest name and picsart is the oldest.
+	webTestWriteJSONL(t, logDir, "stats.json", RuntimeStats{UpdatedAt: now})
 	webTestWriteJSONL(t, logDir, "tls.jsonl",
 		TLSRecord{TS: now.Add(-5 * time.Minute), Client: "alice", RemoteIP: "104.29.153.158", RemotePort: 443, ServerName: "upload.picsart.com"},
 		TLSRecord{TS: now.Add(-2 * time.Minute), Client: "alice", RemoteIP: "104.29.153.158", RemotePort: 443, ServerName: "ms.applovin.com"},

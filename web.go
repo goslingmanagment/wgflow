@@ -53,7 +53,7 @@ func hourInLocation(unixMinute int64, loc *time.Location) int {
 // Verdict-engine thresholds, shared with the snapshot/ribbon counters so
 // "minutes over X" means the same X everywhere it is computed or displayed.
 const (
-	// A minute above this is a "real use" trace; below is likely push/keep-alive.
+	// A high-volume minute does not imply user interaction.
 	significantMinuteBytes = 100 << 10
 	// A minute above this suggests streaming or downloading.
 	heavyMinuteBytes = 1 << 20
@@ -1113,14 +1113,15 @@ type apiClient struct {
 
 // apiVerdict is the rich, falsifiable output of the classifier. It describes the
 // DEVICE's traffic, never human intent: every reason is the exact rule that
-// fired so the UI can render "· inferred", and SILENT is only trustworthy when
+// fired, and SILENT is only trustworthy when
 // logger_ok (surfaced at the response top level) is true.
 type apiVerdict struct {
-	Status            string      `json:"status"`     // active | likely-background | silent
-	Confidence        string      `json:"confidence"` // low | medium | high
-	Reasons           []string    `json:"reasons"`
-	LastSignificantAt *time.Time  `json:"last_significant_at,omitempty"` // last >100KB minute — last "real use" trace
-	Evidence          apiEvidence `json:"evidence"`
+	Activity          *apiActivity `json:"activity,omitempty"`
+	Status            string       `json:"status"`     // active | likely-background | silent | unknown
+	Confidence        string       `json:"confidence"` // low | medium | high
+	Reasons           []string     `json:"reasons"`
+	LastSignificantAt *time.Time   `json:"last_significant_at,omitempty"` // last minute above 100 KiB
+	Evidence          apiEvidence  `json:"evidence"`
 }
 
 type apiEvidence struct {
@@ -1132,17 +1133,16 @@ type apiEvidence struct {
 	DeviceKind   string     `json:"device_kind"`
 	TotalBytes   uint64     `json:"total_bytes"`
 	FreshTLSDNS  bool       `json:"fresh_tls_dns"` // a TLS or DNS trace within ~3 min
-	// SDKHits counts DISTINCT ad/telemetry SDK hosts seen in the window. Those
-	// SDKs report from a launched app, so a non-zero count is evidence that
-	// something was open — evidence, never proof of what a person did.
+	// SDKHits counts distinct ad/telemetry SDK hosts. It is context only.
 	SDKHits int `json:"sdk_hits"`
 }
 
-// deviceKind infers phone/laptop from the WireGuard peer name. Heuristic; an
-// explicit clients.yaml override will supersede it later (roadmap step 5).
+// deviceKind infers a device type when clients.yaml has no explicit override.
 func deviceKind(name string) string {
 	n := strings.ToLower(name)
 	switch {
+	case n == "keenetic" || n == "router" || strings.HasSuffix(n, "-router"):
+		return "router"
 	case containsAnyStr(n, "iphone", "ipad", "ipod", "phone", "android", "pixel"):
 		return "phone"
 	case containsAnyStr(n, "macbook", "imac", "mac", "laptop", "desktop", "windows", "linux", "-pc"):
@@ -1164,7 +1164,7 @@ func containsAnyStr(s string, subs ...string) bool {
 // backgroundCats, on their own, usually mean OS chatter (push, cert checks, DNS)
 // rather than a person using the device. apple is included but stays hedged: it
 // also covers Apple Music / iCloud, which we cannot distinguish from metadata.
-var backgroundCats = map[string]bool{"apple": true, "dns": true}
+var backgroundCats = map[string]bool{"apple": true, "dns": true, "ads": true}
 
 func isBackgroundOnly(cats []apiCatShare) bool {
 	seen := false
@@ -1227,95 +1227,34 @@ func classify(series []uint64, startMinute int64, total uint64, cats []apiCatSha
 		v.LastSignificantAt = &t
 	}
 
-	phone := devKind == "phone"
-	laptop := devKind == "laptop"
-	bgOnly := isBackgroundOnly(cats)
-	hedgeApple := func() {
-		if bgOnly {
-			v.Reasons = append(v.Reasons, "только apple — Apple Music или iCloud, не доказуемо как фон")
-		}
-	}
-	// Ad/telemetry SDKs phone home from a launched app, so their hosts hint at
-	// a foreground app — hedged like every other reason: it names the rule that
-	// fired ("SDK hosts were seen"), not what the person was doing.
-	sdkReason := func() {
-		if sdkHits > 0 {
-			v.Reasons = append(v.Reasons, fmt.Sprintf("SDK рекламы/аналитики (%d хостов) — вероятно открытое приложение с рекламой", sdkHits))
-		}
-	}
-
+	// Long windows have only category totals. Describe network volume and
+	// avoid upgrading DNS, SDK or device type into a foreground application.
+	// Short windows refine this result with matching endpoint evidence.
 	switch {
+	case !loggerOK:
+		v.Status, v.Confidence = "unknown", "low"
+		v.Reasons = []string{"Нет свежей статистики сборщика"}
 	case total == 0:
-		v.Status = "silent"
-		if loggerOK {
-			v.Confidence = "high"
-			v.Reasons = append(v.Reasons, "0 байт за окно, логгер исправен")
-		} else {
-			v.Confidence = "low"
-			v.Reasons = append(v.Reasons, "0 байт, но здоровье логгера не подтверждено — тишина недоказуема")
+		v.Status, v.Confidence = "silent", "high"
+		v.Reasons = []string{"За выбранное время трафика нет, сборщик отвечает"}
+	case isBackgroundOnly(cats):
+		v.Status, v.Confidence = "likely-background", "medium"
+		v.Reasons = []string{"Видны только служебные категории"}
+		for _, c := range cats {
+			if c.Category == "apple" && c.Bytes > 0 {
+				v.Status, v.Confidence = "unknown", "low"
+				v.Reasons = []string{"По общей категории Apple нельзя определить приложение"}
+				break
+			}
 		}
-	case minOver1MB >= activeHeavyMinutes:
-		v.Status = "active"
-		v.Confidence = boolPick(phone, "high", "medium")
-		v.Reasons = append(v.Reasons, fmt.Sprintf("%d мин >1 МБ — устойчивый поток", minOver1MB))
-		if fresh {
-			v.Reasons = append(v.Reasons, "свежий TLS/DNS <3 мин")
-		}
-		if laptop {
-			v.Reasons = append(v.Reasons, "ноутбук — оценка мягче")
-		}
-		sdkReason()
-		hedgeApple()
-	case total >= activeTotalBytes:
-		v.Status = "active"
-		v.Confidence = boolPick(phone, "high", "medium")
-		v.Reasons = append(v.Reasons, "десятки МБ за окно")
-		if laptop {
-			v.Reasons = append(v.Reasons, "ноутбук — оценка мягче")
-		}
-		sdkReason()
-		hedgeApple()
-	case fresh && !bgOnly:
-		v.Status = "active"
-		v.Confidence = boolPick(phone, "medium", "low")
-		v.Reasons = append(v.Reasons, "свежий TLS/DNS <3 мин к не-фоновой категории")
-		if laptop {
-			v.Reasons = append(v.Reasons, "ноутбук — мог быть фоновый процесс")
-		}
-		sdkReason()
-	// SDK hosts with either a fresh trace or one >100KB minute: too small for
-	// the byte rules and possibly all on background categories, yet an ad SDK
-	// does not run on its own. Below the byte rules on purpose — this is the
-	// weakest active signal, so it never upgrades a confidence the volume
-	// rules already earned.
-	// Ad/telemetry SDK hosts alone are not proof of a person: AppMetrica and
-	// Crashlytics phone home at night next to iCloud sync (1.2 % of SDK hits
-	// on production have no consumer app around them). Only a FRESH trace
-	// turns them into a hedged "active"; volume alone never does.
-	case sdkHits > 0 && fresh:
-		v.Status = "active"
-		v.Confidence = boolPick(phone, "medium", "low")
-		sdkReason()
-		if laptop {
-			v.Reasons = append(v.Reasons, "ноутбук — мог быть фоновый процесс")
-		}
-	case bgOnly:
-		v.Status = "likely-background"
-		v.Confidence = boolPick(laptop, "high", "medium")
-		v.Reasons = append(v.Reasons, "только apple/dns, без свежих соединений — вероятно фон (push/OCSP)")
+	case minOver1MB >= activeHeavyMinutes || total >= activeTotalBytes:
+		v.Status, v.Confidence = "active", "medium"
+		v.Reasons = []string{"Большой объём трафика за период. Приложение по объёму не определяется"}
 	default:
-		v.Status = "likely-background"
-		v.Confidence = "low"
-		v.Reasons = append(v.Reasons, fmt.Sprintf("малый объём, %d мин >100 КБ, нет устойчивого потока", minOver100KB))
+		v.Status, v.Confidence = "unknown", "low"
+		v.Reasons = []string{"Для распознавания сервиса выберите интервал до 30 минут"}
 	}
 	return v
-}
-
-func boolPick(cond bool, ifTrue, ifFalse string) string {
-	if cond {
-		return ifTrue
-	}
-	return ifFalse
 }
 
 // unknownVerdict is what the classifier degrades to when the rollup DB cannot
@@ -1413,9 +1352,7 @@ func (s *webServer) handleClients(w http.ResponseWriter, r *http.Request) {
 	cutoff := now.Add(-d)
 	startMinute := cutoff.Unix() / 60
 	heartbeat, loggerOK := s.loggerHeartbeat()
-	// Read totals + cats + per-minute series straight from the binary buckets
-	// (the same fast path as the snapshot) instead of the heavy flow_minute_v1
-	// JSON scan — the board never used the per-target detail that scan produced.
+	// Read compact totals and bounded service evidence in one transaction.
 	snaps, latest, dbErr := s.snapshotWindow(r.Context(), cutoff, now)
 	if r.Context().Err() != nil {
 		return
@@ -1428,10 +1365,10 @@ func (s *webServer) handleClients(w http.ResponseWriter, r *http.Request) {
 	// just who had traffic (the roster comes from clients.yaml).
 	for _, dev := range s.aliases.Roster() {
 		if snaps[dev] == nil {
-			snaps[dev] = &snapClient{cats: map[string]uint64{}}
+			snaps[dev] = &snapClient{cats: map[string]uint64{}, activity: newActivityWindow(cutoff, now)}
 		}
 	}
-	sites, services, lastTLS, encDNS, sdkHits, scanErr := s.lastSitesByClientContext(r.Context(), cutoff)
+	sites, services, lastTLS, encDNS, sdkHits, scanErr := s.lastSitesByClientContext(r.Context(), cutoff, snaps)
 	if scanErr != nil {
 		return
 	}
@@ -1463,6 +1400,13 @@ func (s *webServer) handleClients(w http.ResponseWriter, r *http.Request) {
 		v := unknownVerdict()
 		if dbOK {
 			v = classify(sc.series, startMinute, c.Total, cats, sdkHits[name], c.DeviceKind, lastTLS[name], lastDNS[name], now, loggerOK)
+			sc.activity.explain(&v, loggerOK)
+			if a := v.Activity; a != nil {
+				c.CurrentService, c.CurrentRole = "", ""
+				if len(a.Items) > 0 {
+					c.CurrentService, c.CurrentRole = a.Items[0].Service, a.Items[0].Role
+				}
+			}
 		}
 		c.Verdict = &v
 		clients = append(clients, c)
@@ -1494,10 +1438,7 @@ type apiSnapshotClient struct {
 	Verdict        apiVerdict      `json:"verdict"`
 }
 
-// handleSnapshot is the fast path behind the Срез drawer: it reads only the
-// compact binary buckets (flow_client_minute_v1 + flow_client_category_minute_v1)
-// and the recent-sites tail scan, deliberately skipping the heavy per-target
-// flow_minute_v1 JSON aggregation so it stays well under the 300ms burst budget.
+// The Срез drawer uses the same bounded recognition pass as the board.
 // ?clients=a,b ensures an entry (0-byte → silent) for known-but-quiet devices so
 // the Срез can name a silent person, not just whoever happened to have traffic.
 func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -1505,8 +1446,7 @@ func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	cutoff := now.Add(-d)
 	startMinute := cutoff.Unix() / 60
-	loggerOK := s.loggerHealthy()
-
+	heartbeat, loggerOK := s.loggerHeartbeat()
 	snaps, _, dbErr := s.snapshotWindow(r.Context(), cutoff, now)
 	if r.Context().Err() != nil {
 		return
@@ -1515,7 +1455,19 @@ func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		logRateLimited("rollup", "wgflow web: rollup read: %v", dbErr)
 	}
 	dbOK := dbErr == nil
-	sites, services, lastTLS, encDNS, sdkHits, scanErr := s.recentSitesByClientContext(r.Context(), cutoff, snapshotSitesPerClient)
+	want := map[string]bool{}
+	if cl := r.URL.Query().Get("clients"); cl != "" {
+		for _, n := range strings.Split(cl, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				want[n] = true
+				if snaps[n] == nil {
+					snaps[n] = &snapClient{cats: map[string]uint64{}, activity: newActivityWindow(cutoff, now)}
+				}
+			}
+		}
+	}
+
+	sites, services, lastTLS, encDNS, sdkHits, scanErr := s.recentSitesByClientContext(r.Context(), cutoff, snapshotSitesPerClient, snaps)
 	if scanErr != nil {
 		return
 	}
@@ -1523,19 +1475,6 @@ func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	if scanErr != nil {
 		return
 	}
-
-	want := map[string]bool{}
-	if cl := r.URL.Query().Get("clients"); cl != "" {
-		for _, n := range strings.Split(cl, ",") {
-			if n = strings.TrimSpace(n); n != "" {
-				want[n] = true
-				if snaps[n] == nil {
-					snaps[n] = &snapClient{cats: map[string]uint64{}}
-				}
-			}
-		}
-	}
-
 	out := make([]apiSnapshotClient, 0, len(snaps))
 	for name, sc := range snaps {
 		if len(want) > 0 && !want[name] {
@@ -1547,6 +1486,7 @@ func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		v := unknownVerdict()
 		if dbOK {
 			v = classify(sc.series, startMinute, total, cats, sdkHits[name], devKind, lastTLS[name], lastDNS[name], now, loggerOK)
+			sc.activity.explain(&v, loggerOK)
 		}
 		entry := apiSnapshotClient{
 			Name: name, Person: s.aliases.Person(name), DeviceKind: devKind,
@@ -1565,15 +1505,18 @@ func (s *webServer) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Total > out[j].Total })
 	writeJSON(w, map[string]any{
-		"since":        d.String(),
-		"generated_at": now.Unix(),
-		"logger_ok":    loggerOK,
-		"db_ok":        dbOK,
-		"clients":      out,
+		"since":             d.String(),
+		"generated_at":      now.Unix(),
+		"as_of":             now,
+		"logger_updated_at": heartbeat,
+		"logger_ok":         loggerOK,
+		"db_ok":             dbOK,
+		"clients":           out,
 	})
 }
 
 type snapClient struct {
+	activity                *activityWindow
 	series                  []uint64
 	down, up                uint64
 	minOver100k, minOver1mb int
@@ -1589,7 +1532,7 @@ func (s *webServer) snapshotFromRollup(cutoff, now time.Time) map[string]*snapCl
 
 // snapshotWindow reads per-client minute totals (zero-filled series + down/up
 // + >100KB/>1MB minute counts) and per-client category sums straight from the
-// binary buckets — one bbolt open, no JSON-target scan.
+// binary buckets. Only short windows also read the per-target rows.
 func (s *webServer) snapshotWindow(ctx context.Context, cutoff, now time.Time) (map[string]*snapClient, *time.Time, error) {
 	res := map[string]*snapClient{}
 	startMin := cutoff.Unix() / 60
@@ -1641,7 +1584,7 @@ func (s *webServer) snapshotWindow(ctx context.Context, cutoff, now time.Time) (
 				return err
 			}
 		}
-		return nil
+		return scanActivity(ctx, tx, res, cutoff, now)
 	})
 	if err != nil {
 		return res, nil, err
@@ -1704,11 +1647,11 @@ type apiServiceHit struct {
 // second file scan. Flows to port 853 without a captured handshake are covered
 // on the client-detail endpoint, which already loads per-target flows.
 func (s *webServer) recentSitesByClient(cutoff time.Time, limit int) (map[string][]string, map[string][]apiServiceHit, map[string]time.Time, map[string]bool, map[string]int) {
-	sites, services, last, encDNS, sdk, _ := s.recentSitesByClientContext(context.Background(), cutoff, limit)
+	sites, services, last, encDNS, sdk, _ := s.recentSitesByClientContext(context.Background(), cutoff, limit, nil)
 	return sites, services, last, encDNS, sdk
 }
 
-func (s *webServer) recentSitesByClientContext(ctx context.Context, cutoff time.Time, limit int) (map[string][]string, map[string][]apiServiceHit, map[string]time.Time, map[string]bool, map[string]int, error) {
+func (s *webServer) recentSitesByClientContext(ctx context.Context, cutoff time.Time, limit int, snaps map[string]*snapClient) (map[string][]string, map[string][]apiServiceHit, map[string]time.Time, map[string]bool, map[string]int, error) {
 	sites := map[string][]string{}
 	seen := map[string]map[string]bool{}
 	services := map[string][]apiServiceHit{}
@@ -1717,13 +1660,25 @@ func (s *webServer) recentSitesByClientContext(ctx context.Context, cutoff time.
 	encDNS := map[string]bool{}
 	sdk := map[string]int{}
 	seenSDK := map[string]map[string]bool{}
+	stop := cutoff
+	for _, sc := range snaps {
+		if sc.activity != nil && len(sc.activity.hosts) > 0 && sc.activity.helloFrom.Before(stop) {
+			stop = sc.activity.helloFrom
+		}
+	}
 	err := scanLogReverseContext(ctx, filepath.Join(s.logDir, "tls.jsonl"), func(line []byte) bool {
 		var rec TLSRecord
 		if json.Unmarshal(line, &rec) != nil {
 			return true
 		}
-		if rec.TS.Before(cutoff) {
+		if rec.TS.Before(stop) {
 			return false
+		}
+		if sc := snaps[rec.Client]; sc != nil {
+			sc.activity.observe(rec)
+		}
+		if rec.TS.Before(cutoff) {
+			return true
 		}
 		if _, ok := last[rec.Client]; !ok {
 			last[rec.Client] = rec.TS
@@ -1735,9 +1690,7 @@ func (s *webServer) recentSitesByClientContext(ctx context.Context, cutoff time.
 			return true
 		}
 		role := targetRole(rec.ServerName)
-		// The SDK count is over the whole window, not just the first `limit`
-		// names: it feeds the verdict, where "how many distinct ad hosts" is
-		// the signal itself.
+		// Count distinct SDK hosts across the full window for diagnostics.
 		if isSDKRole(role) {
 			host := normalizeHost(rec.ServerName)
 			if seenSDK[rec.Client] == nil {
@@ -1791,12 +1744,12 @@ func currentService(hits []apiServiceHit) (string, string) {
 // (boardServicesPerClient) only so currentService has something to skip past
 // when an ad SDK happened to speak last.
 func (s *webServer) lastSitesByClient(cutoff time.Time) (map[string]string, map[string][]apiServiceHit, map[string]time.Time, map[string]bool, map[string]int) {
-	res, services, last, encDNS, sdk, _ := s.lastSitesByClientContext(context.Background(), cutoff)
+	res, services, last, encDNS, sdk, _ := s.lastSitesByClientContext(context.Background(), cutoff, nil)
 	return res, services, last, encDNS, sdk
 }
 
-func (s *webServer) lastSitesByClientContext(ctx context.Context, cutoff time.Time) (map[string]string, map[string][]apiServiceHit, map[string]time.Time, map[string]bool, map[string]int, error) {
-	sites, services, last, encDNS, sdk, err := s.recentSitesByClientContext(ctx, cutoff, boardServicesPerClient)
+func (s *webServer) lastSitesByClientContext(ctx context.Context, cutoff time.Time, snaps map[string]*snapClient) (map[string]string, map[string][]apiServiceHit, map[string]time.Time, map[string]bool, map[string]int, error) {
+	sites, services, last, encDNS, sdk, err := s.recentSitesByClientContext(ctx, cutoff, boardServicesPerClient, snaps)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
@@ -2032,7 +1985,8 @@ func (s *webServer) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defer closeDB() // safety for early returns; the normal path closes explicitly below.
-	aggList, flowsErr := s.clientFlowsWindow(ctx, db, name, from, to)
+	activity := newActivityWindow(from, to)
+	aggList, flowsErr := s.clientFlowsWithActivity(ctx, db, name, from, to, activity)
 	series, hasRollupRows, seriesErr := s.clientSeriesWindow(ctx, db, name, from, to)
 	if ctx.Err() != nil {
 		return
@@ -2071,10 +2025,8 @@ func (s *webServer) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 	var down, up uint64
 	cat := map[string]uint64{}
 	targets := make([]apiFlow, 0, len(aggList))
-	// Distinct SDK hosts in the window: the detail endpoint already has the
-	// per-target rows the board endpoints deliberately skip, so its SDK signal
-	// is counted here rather than from a second tls.jsonl walk. Counted before
-	// folding — folding is presentation, the verdict reads the real spread.
+	// Distinct SDK hosts in the window: count before folding
+	// individual targets into a single display row.
 	sdkHosts := map[string]bool{}
 	for _, a := range aggList {
 		f := newAPIFlowWithAttribution(a, attrs)
@@ -2100,12 +2052,12 @@ func (s *webServer) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 	if scanErr != nil {
 		return
 	}
-	recentTLS, scanErr := s.recentTLSForClientContext(ctx, name, recentCutoff, to, detailRecentEvents)
+	recentTLS, scanErr := s.recentTLSForClientContext(ctx, name, recentCutoff, to, detailRecentEvents, activity)
 	if scanErr != nil {
 		return
 	}
 	cats := mapToShares(cat)
-	loggerOK := s.loggerHealthy()
+	heartbeat, loggerOK := s.loggerHeartbeat()
 	devKind := s.resolveDeviceKind(name)
 	// Reuse the recent lists (newest first) for freshness — reaches back further
 	// than the window, so "last seen" survives a short window.
@@ -2119,6 +2071,7 @@ func (s *webServer) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 	verdict := unknownVerdict()
 	if dbOK {
 		verdict = classify(series, from.Unix()/60, down+up, cats, len(sdkHosts), devKind, lastTLS, lastDNS, to, loggerOK)
+		activity.explain(&verdict, loggerOK)
 	}
 	// Encrypted-DNS evidence: flows to the DoT/DoQ port in the window (the
 	// per-target aggregates are already loaded here — the board endpoints only
@@ -2155,16 +2108,18 @@ func (s *webServer) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 		"top_targets":         targets,
 		// Per-minute reconstruction ribbon (binary bucket; nil for windows too wide
 		// to render minute-by-minute). Domains load lazily via /minute.
-		"minutes":       minutes,
-		"recent_dns":    recentDNS,
-		"recent_tls":    recentTLS,
-		"day":           day,
-		"device_kind":   devKind,
-		"person":        s.aliases.Person(name),
-		"encrypted_dns": encryptedDNS,
-		"logger_ok":     loggerOK,
-		"db_ok":         dbOK,
-		"verdict":       verdict,
+		"minutes":           minutes,
+		"recent_dns":        recentDNS,
+		"recent_tls":        recentTLS,
+		"day":               day,
+		"device_kind":       devKind,
+		"person":            s.aliases.Person(name),
+		"encrypted_dns":     encryptedDNS,
+		"as_of":             time.Now(),
+		"logger_updated_at": heartbeat,
+		"logger_ok":         loggerOK,
+		"db_ok":             dbOK,
+		"verdict":           verdict,
 	})
 }
 
@@ -2198,6 +2153,10 @@ func (s *webServer) clientConfigured(name string) bool {
 // instead of decoding every other client's rows in the window. A nil db (open
 // already failed upstream) yields an empty result.
 func (s *webServer) clientFlowsWindow(ctx context.Context, db *bolt.DB, name string, from, to time.Time) ([]*TopAgg, error) {
+	return s.clientFlowsWithActivity(ctx, db, name, from, to, nil)
+}
+
+func (s *webServer) clientFlowsWithActivity(ctx context.Context, db *bolt.DB, name string, from, to time.Time, activity *activityWindow) ([]*TopAgg, error) {
 	if db == nil {
 		return nil, nil
 	}
@@ -2222,6 +2181,9 @@ func (s *webServer) clientFlowsWindow(ctx context.Context, db *bolt.DB, name str
 				var row RollupRow
 				if json.Unmarshal(v, &row) != nil {
 					continue
+				}
+				if row.Client == name {
+					activity.add(row)
 				}
 				key := row.Client + "\t" + row.Category + "\t" + row.Target + "\t" + row.Proto + "\t" + strconv.Itoa(int(row.Port))
 				a := aggs[key]
@@ -2415,11 +2377,11 @@ func (s *webServer) recentDNSForClientContext(ctx context.Context, name string, 
 }
 
 func (s *webServer) recentTLSForClient(name string, cutoff, to time.Time, limit int) []TLSRecord {
-	out, _ := s.recentTLSForClientContext(context.Background(), name, cutoff, to, limit)
+	out, _ := s.recentTLSForClientContext(context.Background(), name, cutoff, to, limit, nil)
 	return out
 }
 
-func (s *webServer) recentTLSForClientContext(ctx context.Context, name string, cutoff, to time.Time, limit int) ([]TLSRecord, error) {
+func (s *webServer) recentTLSForClientContext(ctx context.Context, name string, cutoff, to time.Time, limit int, activity *activityWindow) ([]TLSRecord, error) {
 	out := []TLSRecord{}
 	err := scanLogReverseContext(ctx, filepath.Join(s.logDir, "tls.jsonl"), func(line []byte) bool {
 		var rec TLSRecord
@@ -2433,10 +2395,13 @@ func (s *webServer) recentTLSForClientContext(ctx context.Context, name string, 
 			return false
 		}
 		if rec.Client == name {
-			out = append(out, rec)
-			if len(out) >= limit {
-				return false
+			activity.observe(rec)
+			if len(out) < limit {
+				out = append(out, rec)
 			}
+		}
+		if len(out) >= limit && (activity == nil || rec.TS.Before(activity.helloFrom)) {
+			return false
 		}
 		return true
 	})

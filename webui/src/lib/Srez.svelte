@@ -2,6 +2,8 @@
   import { fmtBytes, hhmmMSK } from './format.js'
   import { createResource } from './resource.svelte.js'
   import { aggVerdict, personOf } from './verdict.js'
+  import { nameOf, describe, verdictLabel } from './recognition.js'
+  import { sourceStatus } from './sourceStatus.js'
   import { trackRefreshTick } from './store.svelte.js'
   import StaleBanner from './StaleBanner.svelte'
 
@@ -11,7 +13,7 @@
   // text. Verdicts are refused-as-confident when logger_ok is false.
   // `names` is a comma-joined string (not an array) so an unchanged client list
   // compares equal across refresh ticks and doesn't refire the load effect.
-  let { open = false, onClose = () => {}, names = '', server = '' } = $props()
+  let { clock, open = false, onClose = () => {}, names = '', server = '' } = $props()
 
   let win = $state('5m')
   let copied = $state(false)
@@ -20,6 +22,7 @@
   let drawerEl = $state(null)
   const res = createResource()
   const snap = $derived(res.data)
+  const live = $derived(sourceStatus(res, clock) === 'live')
 
   // Move focus into the drawer on open and hand it back on close (no full focus
   // trap — this is a single-owner home panel, Escape + backdrop are enough).
@@ -35,9 +38,7 @@
     }
   })
 
-  const CAVEAT =
-    '⚠ inferred из метаданных. HTTPS не виден; QUIC даёт IP без имени; ' +
-    '«проснулась» недоказуемо — только первый заметный след. Байты ~94–95% (GSO/GRO).'
+  const CAVEAT = 'Оценка по видимым соединениям VPN. Содержимое и действия человека не видны. Объёмы приблизительные.'
 
   $effect(() => {
     trackRefreshTick()
@@ -63,87 +64,40 @@
   const windowLabel = (w) => WL[w] || 'окно ' + w
   const deviceLabel = (n) => (n.indexOf('-') > 0 ? n.slice(n.indexOf('-') + 1) : n)
 
-  function statusWord(v, loggerOk) {
-    if (!v) return '—'
-    if (!loggerOk) return v.status === 'silent' ? 'тишина не подтверждена' : 'не подтверждено (логгер молчит)'
-    const hedged = v.confidence !== 'high'
-    if (v.status === 'active') return hedged ? 'вероятно активна' : 'активна'
-    if (v.status === 'likely-background') return hedged ? 'вероятно фон' : 'фон'
-    if (v.status === 'silent') return 'тишина'
-    if (v.status === 'unknown') return 'нет вердикта (rollup недоступен)'
-    return v.status
-  }
-
-  const SDK_ROLES = new Set(['ads', 'telemetry'])
-
-  function deviceDoing(c, loggerOk) {
-    if (c.total === 0) return statusWord(c.verdict, loggerOk)
-    const cat = c.cats?.[0]?.category || ''
-    // Newer backends answer with services, not raw SNIs: name up to three real
-    // destinations and fold every ad/telemetry host into one "+ реклама" — a
-    // tail of AppLovin/Vungle hostnames told the reader nothing about the person.
-    const services = c.recent_services
-    if (Array.isArray(services) && services.length) {
-      const named = []
-      let sdk = false
-      for (const s of services) {
-        if (SDK_ROLES.has(s.role)) {
-          sdk = true
-          continue
-        }
-        const label = s.service || s.host
-        if (!label || named.includes(label)) continue
-        if (named.length < 3) named.push(label)
-      }
-      const parts = [cat, ...named]
-      if (sdk) parts.push('+ реклама')
-      // bytes, but nothing we could name — never invent a domain
-      if (!named.length && !sdk) parts.push('без имени (QUIC)')
-      return parts.filter(Boolean).join(' · ')
-    }
-    // Older backend (no recent_services): raw SNIs, as before.
-    const sites = (c.recent_sites || []).slice(0, 3)
-    if (sites.length) return [cat, ...sites].filter(Boolean).join(' · ')
-    return [cat, 'без имени (QUIC)'].filter(Boolean).join(' · ')
-  }
-
-  function personConclusion(devices, loggerOk) {
-    if (!loggerOk) return 'логгер не подтверждён — активность и тишина не доказаны'
-    const names = (ds) => ds.map((d) => deviceLabel(d.name)).join(', ')
-    const active = devices.filter((d) => d.verdict?.status === 'active')
-    const bg = devices.filter((d) => d.verdict?.status === 'likely-background')
-    const silent = devices.filter((d) => d.verdict?.status === 'silent')
-    const unknown = devices.filter((d) => d.verdict?.status === 'unknown')
-    if (active.length) {
-      const others = [...bg, ...silent]
-      return `активна с ${names(active)}` + (others.length ? `, ${names(others)} — не участвует` : '')
-    }
-    if (bg.length) return `вероятно фон (${names(bg)}), не человек`
-    // No verdict is not silence — the rollup DB was unreachable, nothing proven.
-    if (unknown.length) return 'вердикт недоступен (rollup БД не отвечает) — тишина не доказана'
-    return 'тишина (логгер исправен, 0 байт)'
+  function deviceDoing(c) {
+    const a = c.verdict?.activity
+    if (!a || a.kind === 'silent' || a.kind === 'unavailable') return verdictLabel(c.verdict, live)
+    const item = a.items?.[0]
+    if (!item) return c.verdict?.reasons?.[0] || 'Сервис не определён'
+    const primary = [nameOf(item, a.kind), describe(item, a.kind), hhmmMSK(item.last)].join(' · ')
+    const rest = a.items.slice(1).filter(x => x.kind === 'app' && x.service !== item.service)
+    return [primary, ...new Set(rest.map(x => x.service))].join(' · ')
   }
 
   const text = $derived.by(() => {
     if (!snap) return ''
     const out = []
-    if (!snap.logger_ok) out.push('⚠ ЛОГГЕР НЕ ПОДТВЕРЖДЁН — выводы ненадёжны, тишина не доказана.', '')
+    if (!live) return 'Нет свежих данных. Активность и тишину подтвердить нельзя.'
     if (server) out.push('Сервер · ' + server)
     out.push(`Срез на ${hhmmMSK(snap.generated_at)} МСК, последние ${windowLabel(snapWin)}.`, '')
-    const groups = {}
-    // person comes from the server (clients.yaml or its prefix fallback)
-    for (const c of snap.clients || []) (groups[c.person || personOf(c.name)] ||= []).push(c)
-    const people = Object.entries(groups)
-      .map(([person, devices]) => ({ person, devices, total: devices.reduce((s, d) => s + d.total, 0) }))
-      .sort((a, b) => b.total - a.total)
+    const groups = new Map()
+    for (const c of snap.clients || []) {
+      const person = c.person || personOf(c.name)
+      const key = c.device_kind === 'router' ? 'gateway:' + c.name : 'person:' + person.toLowerCase()
+      if (!groups.has(key)) groups.set(key, { person, devices: [], total: 0 })
+      const g = groups.get(key)
+      g.devices.push(c)
+      g.total += c.total
+    }
+    const people = [...groups.values()].sort((a,b) => b.total - a.total)
     if (!people.length) out.push('Нет устройств с трафиком в окне.')
     for (const { person, devices, total } of people) {
       devices.sort((a, b) => b.total - a.total)
-      out.push(`${person} · ${statusWord(aggVerdict(devices), snap.logger_ok)} · ${fmtBytes(total)}`)
+      out.push(`${person} · ${verdictLabel(aggVerdict(devices), live)} · ${fmtBytes(total)}`)
       // "(шифрованный DNS)" travels inside the copied text: the reader must
       // know the domain list for that device is incomplete, not exhaustive.
-      for (const c of devices) out.push(`  ${deviceLabel(c.name)}  ${fmtBytes(c.total)} · ${deviceDoing(c, snap.logger_ok)}${c.encrypted_dns ? ' (шифрованный DNS)' : ''}`)
-      out.push(`  Вывод: ${personConclusion(devices, snap.logger_ok)}`)
+      for (const c of devices) out.push(`  ${deviceLabel(c.name)}  ${fmtBytes(c.total)} · ${deviceDoing(c)}${c.encrypted_dns ? ' (шифрованный DNS)' : ''}`)
+      if (devices.some(d => d.device_kind === 'router')) out.push('  Общая сеть. Устройства за роутером не различимы.')
       out.push('─'.repeat(44))
     }
     out.push('', CAVEAT)
@@ -187,12 +141,12 @@
       <div class="title serif">Срез <span>· последние {win}</span></div>
       <div class="acts">
         <button class="ic" title="Обновить" onclick={() => load(win, names)} aria-label="Обновить">↻</button>
-        <button class="copy" class:done={copied} onclick={copy} disabled={!text}>{copied ? 'скопировано' : 'copy'}</button>
+        <button class="copy" class:done={copied} onclick={copy} disabled={!text || !live}>{copied ? 'Скопировано' : 'Копировать'}</button>
         <button class="ic" title="Закрыть" onclick={onClose} aria-label="Закрыть">✕</button>
       </div>
     </header>
     <div class="seg">
-      {#each ['5m', '10m', '30m'] as w}
+      {#each ['5m', '10m', '15m', '30m'] as w}
         <button class:on={win === w} onclick={() => (win = w)}>{w}</button>
       {/each}
     </div>

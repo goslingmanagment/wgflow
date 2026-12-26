@@ -1,35 +1,18 @@
 <script>
   import InfoTip from './InfoTip.svelte'
-  // Renders the per-device verdict. Honesty is structural: the label is hedged
-  // by confidence ("вероятно активна"), it always carries an "inferred" marker,
-  // the firing rule + standing caveat live in a tap-reachable InfoTip (title=
-  // alone is invisible on iOS Safari), and a SILENT verdict is downgraded to
-  // "тишина не подтверждена" whenever the logger isn't healthy.
+  import { verdictLabel } from './recognition.js'
+
   let { verdict = null, loggerOk = true, compact = false } = $props()
-
-  const CAVEAT = ' — предположение по метаданным; не доказывает действие человека.'
-
-  const view = $derived.by(() => {
-    const v = verdict
-    if (!v || !v.status) return { cls: 'silent', label: '—', title: 'нет данных' }
-    const title = (v.reasons || []).join(' · ') + CAVEAT
-    const hedged = v.confidence !== 'high'
-    if (v.status === 'active') return { cls: 'active', label: hedged ? 'вероятно активна' : 'активна', title }
-    if (v.status === 'likely-background') return { cls: 'bg', label: hedged ? 'вероятно фон' : 'фон', title }
-    if (v.status === 'silent') {
-      if (!loggerOk) return { cls: 'unconfirmed', label: 'тишина не подтв.', title: 'логгер не подтверждён — тишина недоказуема' + CAVEAT }
-      return { cls: 'silent', label: 'тишина', title }
-    }
-    // The server refuses to judge when the rollup DB is unavailable — surface
-    // that as its own state, never as calm silence.
-    if (v.status === 'unknown') return { cls: 'unknown', label: 'нет вердикта', title: ((v.reasons || []).join(' · ') || 'rollup недоступен — вердикт невозможен') + CAVEAT }
-    return { cls: 'silent', label: v.status, title }
-  })
+  const tone = { active: 'active', 'likely-background': 'bg', unknown: 'unknown', silent: 'silent' }
+  const label = $derived(verdictLabel(verdict, loggerOk))
+  const cls = $derived(loggerOk ? tone[verdict?.status] || 'unknown' : 'unconfirmed')
+  const title = $derived(!loggerOk ? 'Нет свежей статистики. Активность и тишину подтвердить нельзя.'
+    : [...(verdict?.reasons || []), 'Оценка по соединениям. Действия человека не видны.'].join(' · '))
 </script>
 
-<InfoTip text={view.title}>
-  <span class="vb {view.cls}" class:compact>
-    <span class="dot"></span>{view.label}<span class="inf">inferred</span>
+<InfoTip text={title}>
+  <span class="vb {cls}" class:compact>
+    <span class="dot"></span>{label}
   </span>
 </InfoTip>
 
@@ -58,12 +41,6 @@
   .vb.compact .dot {
     width: 6px;
     height: 6px;
-  }
-  .vb .inf {
-    color: var(--color-muted);
-    font-size: 9px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
   .vb.active {
     color: var(--color-coral);

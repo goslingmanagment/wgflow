@@ -4,7 +4,7 @@
   import { trackRefreshTick } from './store.svelte.js'
   import StaleBanner from './StaleBanner.svelte'
 
-  // "Чем занимался" — the headline read of the client page: the window's active
+  // "Сеансы трафика" — the headline read of the client page: the window's active
   // minutes folded into sessions, each headlined by the service that carried
   // most of its bytes.
   //
@@ -12,7 +12,7 @@
   // biggest NAMED, non-infrastructure service of the stretch — a session whose
   // whole volume was ad/telemetry chatter gets NO leader, because naming one
   // would assert an app the evidence does not show. Bare-IP flows are labeled
-  // by network owner and marked «без имени (QUIC)»; a domain is never invented
+  // by network owner and marked «домен неизвестен»; a domain is never invented
   // for them, and "новое" means "first trace in this window against a 2h
   // baseline", not "installed" or "started using".
   let { name = '', from = null, since = '15m' } = $props()
@@ -50,11 +50,11 @@
   const svcKey = (x) => `${x.service}|${x.role}`
 
   // A service we could not name is labeled by the network that owns the address
-  // — "Google · без имени (QUIC)" — and never by a domain we did not see.
+  // — "Google · домен неизвестен" — and never by a domain we did not see.
   function serviceLabel(x, unnamed) {
     if (!x) return ''
-    if (unnamed) return x.service ? `${x.service} · без имени (QUIC)` : 'без имени (QUIC)'
-    return x.service || 'без имени (QUIC)'
+    if (unnamed) return x.service ? `${x.service} · домен неизвестен` : 'домен неизвестен'
+    return x.service || 'домен неизвестен'
   }
 
   // The session rows carry bytes and direction but not the per-minute
@@ -111,8 +111,8 @@
 
 <div class="card">
   <div class="ch">
-    <h3 class="serif">Чем занимался</h3>
-    <span class="hint">сессии по метаданным · вероятно</span>
+    <h3 class="serif">Сеансы трафика</h3>
+    <span class="hint">оценка по адресам и объёму</span>
   </div>
 
   {#if tooWide}

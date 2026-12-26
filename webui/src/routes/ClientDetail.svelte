@@ -2,6 +2,7 @@
   import { trackRefreshTick, ui } from '../lib/store.svelte.js'
   import { fmtBytes, fmtRate, sinceSeconds, catColor, ago, dnsRcodeName, hhmmMSK, deviceGlyph, mskAnchorUnix, roleLabel, dirGlyph, dirTitle } from '../lib/format.js'
   import { createResource } from '../lib/resource.svelte.js'
+  import { sourceStatus } from '../lib/sourceStatus.js'
   import StaleBanner from '../lib/StaleBanner.svelte'
   import InfoTip from '../lib/InfoTip.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -29,7 +30,7 @@
   // Roles whose traffic is background by construction (a push socket, a sync
   // job, a resolver, an asset edge). Rendering them dimmer is a reading aid,
   // NOT a verdict: a dim row can still be a person actively using an app.
-  const BACKGROUND_ROLES = new Set(['push', 'sync', 'dns', 'cdn'])
+  const BACKGROUND_ROLES = new Set(['push', 'sync', 'dns', 'cdn', 'update', 'system'])
 
   // Collapse a top-target's app-identity and infrastructure layers into one cell:
   // a primary identity (the service label when we have one, else the app hostname,
@@ -67,7 +68,7 @@
       if (t.target_org) parts.push(t.target_org)
       if (t.app_target) parts.push(t.target) // app served from this IP — show where
       else if (t.resolved_target) parts.push(t.resolved_target)
-      else parts.push(t.proto === 'udp' ? 'QUIC' : 'no PTR')
+      else parts.push(t.proto === 'udp' ? 'UDP' : 'no PTR')
       if (t.attribution_source) {
         const more = t.attribution_candidates?.length > 1 ? ' +' + (t.attribution_candidates.length - 1) : ''
         prov = t.attribution_source.replace(/^TLS /, '') + more
@@ -87,7 +88,7 @@
     }
   }
 
-  let { param } = $props()
+  let { param, clock } = $props()
   let fromAnchor = $state(null) // unix seconds, or null = relative window
   let anchorInput = $state('')
   const res = createResource()
@@ -153,7 +154,7 @@
   {/if}
   <div class="who">
     <h1 class="serif">{data.name}</h1>
-    <VerdictBadge verdict={data.verdict} loggerOk={data.logger_ok} />
+    <VerdictBadge verdict={data.verdict} loggerOk={sourceStatus(res, clock) === 'live'} />
     {#if data.encrypted_dns}
       <InfoTip text="Клиент использует шифрованный DNS (DoH/DoT) — DNS-журнал неполон, атрибуция доменов может занижаться."><span class="edns">DoH/DoT</span></InfoTip>
     {/if}
