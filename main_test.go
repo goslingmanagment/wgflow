@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -524,29 +523,18 @@ func TestClassifyRules(t *testing.T) {
 		loggerOK       bool
 		wantStatus     string
 		wantConfidence string
-		wantSDKReason  bool
 	}{
-		{"silent confirmed", []uint64{0, 0, 0}, 0, nil, 0, "phone", zero, true, "silent", "high", false},
-		{"silent unconfirmed (logger down)", []uint64{0, 0, 0}, 0, nil, 0, "phone", zero, false, "silent", "low", false},
-		{"sustained stream on phone", []uint64{2 * MB, 2 * MB, 3 * MB}, 7 * MB, cat("yandex", 7*MB), 0, "phone", fresh, true, "active", "high", false},
-		{"sustained stream on laptop is softer", []uint64{2 * MB, 2 * MB}, 4 * MB, cat("yandex", 4*MB), 0, "laptop", zero, true, "active", "medium", false},
-		{"tens of MB in one burst", []uint64{25 * MB}, 25 * MB, cat("google", 25*MB), 0, "phone", zero, true, "active", "high", false},
-		{"fresh TLS to non-background", []uint64{200 * KB}, 200 * KB, cat("meta", 200*KB), 0, "phone", fresh, true, "active", "medium", false},
-		{"apple-only small is background", []uint64{30 * KB, 25 * KB}, 55 * KB, cat("apple", 55*KB), 0, "laptop", zero, true, "likely-background", "high", false},
-		{"small non-background, no fresh trace", []uint64{150 * KB}, 150 * KB, cat("meta", 150*KB), 0, "phone", zero, true, "likely-background", "low", false},
-		// SDK hosts annotate the volume rules without changing their verdict.
-		{"stream with ad SDKs still high", []uint64{2 * MB, 2 * MB, 3 * MB}, 7 * MB, cat("ads", 7*MB), 5, "phone", fresh, true, "active", "high", true},
-		{"burst with ad SDKs", []uint64{25 * MB}, 25 * MB, cat("ads", 25*MB), 3, "phone", zero, true, "active", "high", true},
-		// The new case: too small for the byte rules, but ad SDKs do not run
-		// on their own — one >100KB minute or a fresh trace is enough.
-		// Volume alone never promotes SDK chatter: a night-time AppMetrica ping
-		// next to a 150 KB iCloud minute is not a person.
-		{"ad SDKs + one significant minute, no fresh trace", []uint64{150 * KB}, 150 * KB, cat("ads", 150*KB), 7, "phone", zero, true, "likely-background", "low", false},
-		{"ad SDKs + fresh trace on a laptop are softer", []uint64{150 * KB}, 150 * KB, cat("ads", 150*KB), 7, "laptop", fresh, true, "active", "low", true},
-		{"ad SDKs behind apple-only, fresh trace", []uint64{40 * KB}, 40 * KB, cat("apple", 40*KB), 2, "phone", fresh, true, "active", "medium", true},
-		// Without a fresh trace or a significant minute the SDK hint is not
-		// enough on its own: no rule invents activity from a whisper.
-		{"ad SDKs but only a whisper", []uint64{40 * KB}, 40 * KB, cat("ads", 40*KB), 2, "phone", zero, true, "likely-background", "low", false},
+		{"silent confirmed", []uint64{0}, 0, nil, 0, "phone", zero, true, "silent", "high"},
+		{"silent unconfirmed", []uint64{0}, 0, nil, 0, "phone", zero, false, "unknown", "low"},
+		{"sustained traffic on phone", []uint64{2 * MB, 2 * MB}, 4 * MB, cat("yandex", 4*MB), 0, "phone", fresh, true, "active", "medium"},
+		{"same traffic on laptop", []uint64{2 * MB, 2 * MB}, 4 * MB, cat("yandex", 4*MB), 0, "laptop", zero, true, "active", "medium"},
+		{"large total", []uint64{25 * MB}, 25 * MB, cat("google", 25*MB), 0, "phone", zero, true, "active", "medium"},
+		{"fresh TLS alone", []uint64{200 * KB}, 200 * KB, cat("meta", 200*KB), 0, "phone", fresh, true, "unknown", "low"},
+		{"generic apple", []uint64{30 * KB, 25 * KB}, 55 * KB, cat("apple", 55*KB), 0, "laptop", zero, true, "unknown", "low"},
+		{"ad SDKs with substantial volume", []uint64{2 * MB, 2 * MB, 3 * MB}, 7 * MB, cat("ads", 7*MB), 5, "phone", fresh, true, "likely-background", "medium"},
+		{"ad SDKs alone", []uint64{150 * KB}, 150 * KB, cat("ads", 150*KB), 7, "laptop", fresh, true, "likely-background", "medium"},
+		{"SDKs with apple-only category", []uint64{40 * KB}, 40 * KB, cat("apple", 40*KB), 2, "phone", fresh, true, "unknown", "low"},
+		{"large volume, logger down", []uint64{25 * MB}, 25 * MB, cat("google", 25*MB), 0, "phone", fresh, false, "unknown", "low"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -562,15 +550,6 @@ func TestClassifyRules(t *testing.T) {
 			}
 			if v.Evidence.SDKHits != tc.sdkHits {
 				t.Errorf("evidence.sdk_hits = %d, want %d", v.Evidence.SDKHits, tc.sdkHits)
-			}
-			gotSDKReason := false
-			for _, r := range v.Reasons {
-				if strings.Contains(r, "SDK рекламы/аналитики") {
-					gotSDKReason = true
-				}
-			}
-			if gotSDKReason != tc.wantSDKReason {
-				t.Errorf("SDK reason present = %v, want %v (reasons: %v)", gotSDKReason, tc.wantSDKReason, v.Reasons)
 			}
 		})
 	}

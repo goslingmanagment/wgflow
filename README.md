@@ -159,7 +159,7 @@ everywhere" needs no extra setting. The browser's cookies are not forwarded and
 the remotes' session cookies are dropped. A remote that is unreachable or
 rejects the password shows as an error on its pages, not as a login prompt.
 
-The Clients page is the exception to the switcher: with several servers it
+The Clients and Activity pages have their own filters. With several servers Clients
 shows every server's devices on one board, each tagged with its server (people
 are merged across servers by name, case-insensitively). A server that does not
 answer (or is still loading) is reported above the board while the rest show;
@@ -175,6 +175,29 @@ The last traffic time comes from the newest retained minute, even outside
 that window. A fresh capture heartbeat means the logger is reporting.
 Peer connectivity requires a separate check. A failed refresh or expired heartbeat
 invalidates cached activity verdicts. Changing the window clears the old rows.
+
+Open **Активность** (`#/activity` or `#/activity?server=backup`) for a 5, 15
+or 30 minute view. Filter by
+server, name, device or one of each profile's top five services. The row chart,
+volume and last minute refer to the first service shown. Select a row to compare
+profiles, switch services and inspect a minute. A configured `device_kind` of
+`router` (also inferred for Keenetic) keeps a shared network separate from people.
+Names group VPN profiles. They do not identify the person at the keyboard.
+
+For these windows, the clients, snapshot and detail APIs expose
+`verdict.activity`. The web process matches a named rollup target to an existing
+TLS/QUIC name or HTTP Host on the same peer, transport and port, at or before
+the traffic minute. For established connections it checks up to 30 minutes
+back from the end of the window. Only the selected minute buckets contribute
+bytes. The most recent handshake alone cannot identify the largest transfer.
+Unmatched bytes stay separate, including bare IPs. Resolver ports identify DNS.
+
+An application needs at least 16 KiB in two minutes or 100 KiB total with at
+least one 16 KiB minute. Recent substantial transfers take priority over old
+ones. Notifications, analytics, updates and sync are background candidates.
+Shared edges, ambiguous services and small requests remain uncertain. Missing
+capture data is marked separately from silence. Longer windows use aggregate
+traffic only. No additional logs are collected.
 
 Use `server_labels` in the panel's `--clients-config` to give the local and
 remote servers readable names. Labels do not change links or credentials.
@@ -227,7 +250,7 @@ Every traffic row carries three labels next to its category:
   registrable domain (`upload.picsart.com` becomes `picsart.com`). A bare IP
   gets no service — an unnamed target never has a name invented for it.
 - `role` — what kind of endpoint it is: `ads`, `telemetry`, `push`, `cdn`,
-  `media`, `sync`, `proxy` or `dns`, and empty wherever the hostname is
+  `media`, `sync`, `update`, `system`, `proxy` or `dns`, and empty wherever the hostname is
   ambiguous (`graph.facebook.com` is both an app and an SDK, so it gets none).
 - `direction` — `upload` when the client sent at least three times what it
   received, `download` for the mirror case, empty for balanced or small flows.
@@ -237,9 +260,8 @@ mediation stack no longer spreads itself across `cloudflare`, `google` and
 `other`. On a client page two or more such rows collapse into a single
 `ads/telemetry` row (with `members` and `member_names`), so an ad swarm cannot
 push the apps the person actually used out of the table; the totals, the
-category donut and the verdict keep the unfolded numbers. The verdict may cite
-SDK hosts as one of its reasons — hedged like all the others: it states the rule
-that fired, never what a person did.
+category donut and the verdict keep the unfolded numbers. SDK host counts
+remain available in the evidence. They do not establish foreground use.
 
 Service and role are computed when a page is rendered, not when traffic is
 captured, so correcting a rule re-labels the history that is still retained. The

@@ -83,3 +83,7 @@ export function serverLabel(name) {
 export function boardHref(server = '') {
   return server ? '#/clients?server=' + encodeURIComponent(server) : '#/clients'
 }
+
+export function activityHref(server = '') {
+  return server ? '#/activity?server=' + encodeURIComponent(server) : '#/activity'
+}

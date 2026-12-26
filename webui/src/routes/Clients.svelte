@@ -1,8 +1,9 @@
 <script>
   import { setGroup, trackRefreshTick, ui } from '../lib/store.svelte.js'
-  import { fmtBytes, fmtRate, sinceSeconds, catColor, verdictColor, deviceGlyph, roleLabel, hhmmMSK } from '../lib/format.js'
+  import { fmtBytes, fmtRate, sinceSeconds, verdictColor, deviceGlyph, roleLabel, hhmmMSK } from '../lib/format.js'
   import { createResource } from '../lib/resource.svelte.js'
   import { aggVerdict, personOf, VERDICT_ORDER } from '../lib/verdict.js'
+  import { describe, nameOf } from '../lib/recognition.js'
   import Mix from '../lib/Mix.svelte'
   import Spark from '../lib/Spark.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -11,7 +12,7 @@
   import VerdictBadge from '../lib/VerdictBadge.svelte'
   import InfoTip from '../lib/InfoTip.svelte'
   import Srez from '../lib/Srez.svelte'
-  import { clientHref, onServer, serverLabel, servers } from '../lib/server.svelte.js'
+  import { activityHref, clientHref, onServer, serverLabel, servers } from '../lib/server.svelte.js'
   import { sourceStatus } from '../lib/sourceStatus.js'
   import ServerCard from '../lib/ServerCard.svelte'
 
@@ -79,14 +80,14 @@
   // prefix fallback). Auto-expand when a person's devices disagree — the case the
   // owner most wants to see (phone active while the laptop is silent).
   const grouped = $derived.by(() => {
-    const m = {}
+    const m = Object.create(null)
     for (const c of rows) {
       const p = c.person || personOf(c.name)
       // Case-insensitive: one server may name a person from clients.yaml
       // ("Diana") and another from the device prefix ("diana").
-      const k = p.toLowerCase()
+      const k = c.device_kind === 'router' ? 'gateway:' + rowKey(c) : 'person:' + p.toLowerCase()
       if (!m[k]) m[k] = { key: k, person: p, devices: [], total: 0, cats: {} }
-      else if (m[k].person === k && p !== k) m[k].person = p
+      else if (m[k].person === p.toLowerCase() && p !== p.toLowerCase()) m[k].person = p
       m[k].devices.push(c)
       m[k].total += c.total
       for (const x of c.cats || []) m[k].cats[x.category] = (m[k].cats[x.category] || 0) + Number(x.bytes || 0)
@@ -143,6 +144,7 @@
     <span class="srch"><Icon name="search" size={15} /><input placeholder="Поиск" aria-label="Поиск по клиенту или серверу" bind:value={search} /></span>
     <!-- Срез reads one server: the one selected in the header. -->
     <button class="srez-btn" onclick={() => (srezOpen = true)}>Срез{multi ? ' · ' + serverLabel(servers.current) : ''}</button>
+    <a class="activity-link" href={activityHref(scope)}><Icon name="activity" size={16}/> Активность</a>
   </div>
 </div>
 
@@ -160,6 +162,7 @@
 {#key servers.current}
   <Srez
     open={srezOpen}
+    {clock}
     server={multi ? serverLabel(servers.current) : ''}
     onClose={() => (srezOpen = false)}
     names={(data?.clients || [])
@@ -204,11 +207,17 @@
         <div class="tx">
           <div class="name">{#if deviceGlyph(c.device_kind)}<span class="dev" title={c.device_kind}>{deviceGlyph(c.device_kind)}</span>{/if}{c.name}{#if multi}<span class="srvtag" title={c.server}>{serverLabel(c.server)}</span>{/if} <VerdictBadge verdict={c.verdict} loggerOk={c.loggerOk} compact />{#if c.encrypted_dns}
               <InfoTip text={EDNS_TIP}><span class="edns">DoH/DoT</span></InfoTip>{/if}</div>
-          <!-- «doing now»: the SERVICE label when the server has one, with the raw
-               host kept in the tooltip so the label can always be checked. -->
-          <div class="site" title={c.current_service && c.current_site ? 'последний след: ' + c.current_site : ''}>
-            {#if c.current_service || c.current_site}<span class="cd" style="background:{catColor(c.top_category)}"></span>→ {c.current_service || c.current_site}{#if roleLabel(c.current_role)}<span class="role" title="роль по имени хоста — вероятно {roleLabel(c.current_role)}">{roleLabel(c.current_role)}</span>{/if}{:else}<span class="muted">— {c.top_category || ''}</span>{/if}
-          </div>
+          {#if c.loggerOk && c.verdict?.activity}
+            {@const a = c.verdict.activity}
+            {@const lead = a.items?.[0]}
+            <div class="site" title={lead?.host || ''}>
+              {nameOf(lead,a.kind)}{#if lead}<span class="role">{describe(lead,a.kind)}</span>{/if}
+            </div>
+          {:else if c.loggerOk && c.current_service}
+            <div class="site">Последнее соединение · {c.current_service}
+              {#if roleLabel(c.current_role)}<span class="role">{roleLabel(c.current_role)}</span>{/if}
+            </div>
+          {/if}
         </div>
       </div>
       <div class="spk"><Spark values={c.series || []} color="var(--color-coral)" h={22} /></div>
@@ -287,6 +296,8 @@
     align-items: center;
     gap: 8px;
   }
+  .activity-link {display:flex;gap:6px;align-items:center;border:1px solid #68daba4f;color:#77debb;border-radius:8px;background:#48bf9a10;padding:6px 11px;font-size:13px;font-weight:560}
+  .activity-link:hover {background:#48bf9a26}
   .tools button {
     background: transparent;
     border: 1px solid var(--color-border);
@@ -489,23 +500,13 @@
     text-overflow: ellipsis;
     margin-top: 1px;
   }
-  .site .cd {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 2px;
-    margin-right: 5px;
-  }
-  /* role chip: WHAT KIND of endpoint the newest trace was (push/cdn/ads/…) —
-     read-time and hedged, never a claim about what the person did. */
   .site .role {
     margin-left: 5px;
-    color: var(--color-muted);
+    color: var(--color-dim);
     background: var(--color-s3);
     border-radius: 4px;
     padding: 0 5px;
-    font-size: 9.5px;
-    cursor: help;
+    font-size: 11px;
   }
   .muted {
     color: var(--color-muted);
@@ -547,7 +548,8 @@
   @media (max-width: 640px) {
     .fleet { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .tools { width: 100%; display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
-    .tools .srez-btn { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+    .tools .srez-btn { grid-column: 1 / 3; grid-row: 2; justify-self: start; }
+    .activity-link {grid-column:3;grid-row:2;justify-self:end}
     .tools .srch { min-width: 0; }
     .tools button { padding: 6px 8px; }
     .rowh {

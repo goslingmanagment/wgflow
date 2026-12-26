@@ -1,6 +1,12 @@
 <script>
   let { name, size = 18, stroke = 1.8 } = $props()
   const P = {
+    phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18.5h2',
+    laptop: 'M4 16V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v10M2 17h20l-1 2H3Z',
+    router: 'M4 13h16a1 1 0 0 1 1 1v5H3v-5a1 1 0 0 1 1-1ZM6 13V5m12 8V5M7 16h.1m3 0h.1',
+    close: 'M6 6l12 12M6 18 18 6',
+    out: 'M6 18 18 6M6 6h12v12',
+    info: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.4',
     activity: 'M3 12h4l2.5-7 5 14 2.5-7h4',
     clients: 'M9 11a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4M3.5 19a5.5 5.5 0 0 1 11 0M16 5.2a3 3 0 0 1 0 5.8M20.5 19a5 5 0 0 0-3.5-4.8',
     overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 13h7v7H4z',

@@ -8,6 +8,7 @@
   import AutoRefresh from './lib/AutoRefresh.svelte'
   import HealthPill from './lib/HealthPill.svelte'
   import Clients from './routes/Clients.svelte'
+  import ActivityPage from './routes/ActivityPage.svelte'
   import ClientDetail from './routes/ClientDetail.svelte'
   import Overview from './routes/Overview.svelte'
   import Traffic from './routes/Traffic.svelte'
@@ -19,6 +20,7 @@
 
   const NAV = [
     { id: 'clients', icon: 'clients', label: 'Clients' },
+    { id: 'activity', icon: 'activity', label: 'Активность', short: 'Сейчас' },
     { id: 'overview', icon: 'overview', label: 'Overview' },
     { id: 'traffic', icon: 'traffic', label: 'Traffic' },
     { id: 'categories', icon: 'categories', label: 'Categories', short: 'Cats' },
@@ -27,14 +29,14 @@
     { id: 'reports', icon: 'reports', label: 'Reports' },
     { id: 'system', icon: 'system', label: 'System' },
   ]
-  const ROUTES = { clients: Clients, overview: Overview, traffic: Traffic, categories: Categories, dns: Dns, tls: Tls, reports: Reports, system: System }
+  const ROUTES = { clients: Clients, activity: ActivityPage, overview: Overview, traffic: Traffic, categories: Categories, dns: Dns, tls: Tls, reports: Reports, system: System }
 
   let route = $state(parse())
   function parse() {
     const h = location.hash.replace(/^#\/?/, '') || 'clients'
     const [path, query] = h.split('?')
     const [name, param, server] = path.split('/')
-    if (name === 'clients' && !param) return { name, param: '', server: new URLSearchParams(query).get('server') || '' }
+    if ((name === 'clients' || name === 'activity') && !param) return { name, param: '', server: new URLSearchParams(query).get('server') || '' }
     if (!param) return { name, param: '' }
     try {
       return { name, param: decodeURIComponent(param), server: server ? decodeURIComponent(server) : '' }
@@ -50,7 +52,7 @@
   const activeNav = $derived(route.name === 'clients' && route.param ? 'clients' : ROUTES[route.name] ? route.name : 'clients')
 
   const fleet = $derived(Current === Clients && servers.list.length > 1)
-  const scope = $derived(fleet && servers.list.some((s) => s.name === route.server) ? route.server : '')
+  const scope = $derived((fleet || Current === ActivityPage) && servers.list.some((s) => s.name === route.server) ? route.server : '')
   const allServers = $derived(fleet && !scope)
 
   function switchServer(name) {
@@ -69,7 +71,7 @@
 
   // One live stream per selected server; switching servers reopens it.
   $effect(() => {
-    if (!serversReady || allServers) return
+    if (!serversReady || allServers || Current === ActivityPage) return
     const url = apiURL('/api/stats/stream')
     // untrack: resetHealth reads health.stats, which every event rewrites; tracked,
     // each event would rerun this effect and reopen the stream.
@@ -134,6 +136,9 @@
   <div class="body">
     <header class="top">
       <div class="brand serif">wgflow<span>.</span></div>
+      {#if Current === ActivityPage}
+        <a class="to-clients" href={boardHref(scope)}>К профилям <Icon name="chevron" size={14}/></a>
+      {:else}
       <div class="right">
         {#if servers.list.length > 1}
           <label class="srv" title="Сервер, чьи логи показаны">
@@ -150,18 +155,21 @@
         <AutoRefresh />
         {#if !allServers}<HealthPill rate />{/if}
       </div>
+      {/if}
     </header>
-    <main class="main">
+    <main class="main" class:wide={Current === ActivityPage}>
       <!-- Keyed on param so back/forward between #/clients/A and #/clients/B
            remounts ClientDetail (fresh data/anchor, and the Ribbon's per-minute
            cache can't leak client A's domains into client B). -->
       {#if serversReady}
-        {#if Current === Clients}
+        {#if Current === ActivityPage}
+          <ActivityPage {clock} {scope} />
+        {:else if Current === Clients}
           <!-- Filtering the board reuses all in-flight results and preserves search. -->
           <Clients {scope} {clock} />
         {:else}
           {#key servers.current + '\u0000' + route.param}
-            <Current param={route.param} />
+            <Current param={route.param} {clock} />
           {/key}
         {/if}
       {/if}
@@ -283,6 +291,9 @@
     max-width: 1100px;
   }
 
+  .to-clients {display:flex;align-items:center;gap:6px;color:#bdc9db;font-size:13px}
+  .to-clients:hover {color:white}
+  .main.wide {max-width:1800px;margin:auto;padding:26px clamp(20px,2.1vw,38px) 40px}
   /* ---- Phones (portrait): side rail -> bottom tab bar, header wraps ---- */
   @media (max-width: 640px) {
     .rail {
@@ -351,7 +362,7 @@
     .brand {
       font-size: 18px;
     }
-    .main {
+    .main, .main.wide {
       padding: 14px 14px calc(70px + env(safe-area-inset-bottom));
     }
   }

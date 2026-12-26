@@ -37,6 +37,8 @@ const (
 	roleSync      = "sync"      // cloud backup / photo / drive sync
 	roleProxy     = "proxy"     // relays and tunnels (Private Relay, WARP)
 	roleDNS       = "dns"       // encrypted-DNS resolvers
+	roleUpdate    = "update"    // operating system software updates
+	roleSystem    = "system"    // certificate validation and similar OS services
 )
 
 // serviceRule describes one hostname suffix. Category, when set, is the coarse
@@ -48,9 +50,7 @@ type serviceRule struct {
 	Category string `yaml:"category"`
 }
 
-// isSDKRole is the "an app with this SDK is running" signal: ad and telemetry
-// SDKs only phone home from a launched app, which is why the verdict engine
-// treats them as foreground evidence (hedged).
+// SDK traffic can run in the background without any interaction.
 func isSDKRole(role string) bool {
 	return role == roleAds || role == roleTelemetry
 }
@@ -60,7 +60,7 @@ func isSDKRole(role string) bool {
 // Cloudflare" is not an answer to "what were they doing".
 func isLeaderRole(role string) bool {
 	switch role {
-	case roleAds, roleTelemetry, rolePush, roleCDN, roleSync, roleProxy, roleDNS:
+	case roleAds, roleTelemetry, rolePush, roleCDN, roleSync, roleProxy, roleDNS, roleUpdate, roleSystem:
 		return false
 	}
 	return true
@@ -121,12 +121,21 @@ var builtinServiceRules = map[string]serviceRule{
 	"analytics.tiktok.com":                 {Service: "TikTok Analytics", Role: roleTelemetry, Category: "ads"},
 	"business-api.tiktok.com":              {Service: "TikTok Analytics", Role: roleTelemetry, Category: "ads"},
 	// Push transports.
-	"push.apple.com":            {Service: "Apple Push", Role: rolePush, Category: "apple"},
-	"mtalk.google.com":          {Service: "Google Push (FCM)", Role: rolePush, Category: "google"},
-	"fcm.googleapis.com":        {Service: "Google Push (FCM)", Role: rolePush, Category: "google"},
-	"push.services.mozilla.com": {Service: "Mozilla Push", Role: rolePush},
-	"notify.windows.com":        {Service: "Windows Push", Role: rolePush, Category: "microsoft"},
-	"wns.windows.com":           {Service: "Windows Push", Role: rolePush, Category: "microsoft"},
+	"push.apple.com": {Service: "Apple Push", Role: rolePush, Category: "apple"},
+	// Apple's network requirements distinguish these endpoints from store
+	// content and general iCloud services: https://support.apple.com/en-us/101555
+	"updates.cdn-apple.com":      {Service: "Apple", Role: roleUpdate, Category: "apple"},
+	"updates-http.cdn-apple.com": {Service: "Apple", Role: roleUpdate, Category: "apple"},
+	"ocsp.apple.com":             {Service: "Apple", Role: roleSystem, Category: "apple"},
+	"ocsp2.apple.com":            {Service: "Apple", Role: roleSystem, Category: "apple"},
+	"valid.apple.com":            {Service: "Apple", Role: roleSystem, Category: "apple"},
+	"certs.apple.com":            {Service: "Apple", Role: roleSystem, Category: "apple"},
+	"crl.apple.com":              {Service: "Apple", Role: roleSystem, Category: "apple"},
+	"mtalk.google.com":           {Service: "Google Push (FCM)", Role: rolePush, Category: "google"},
+	"fcm.googleapis.com":         {Service: "Google Push (FCM)", Role: rolePush, Category: "google"},
+	"push.services.mozilla.com":  {Service: "Mozilla Push", Role: rolePush},
+	"notify.windows.com":         {Service: "Windows Push", Role: rolePush, Category: "microsoft"},
+	"wns.windows.com":            {Service: "Windows Push", Role: rolePush, Category: "microsoft"},
 	// Streaming payload hosts.
 	"googlevideo.com":  {Service: "YouTube", Role: roleMedia, Category: "google"},
 	"nflxvideo.net":    {Service: "Netflix", Role: roleMedia, Category: "netflix"},
@@ -199,12 +208,14 @@ var builtinServiceRules = map[string]serviceRule{
 	// 16.6 % of all TLS handshakes).
 	"chatgpt.com":           {Service: "ChatGPT", Category: "ai"},
 	"openai.com":            {Service: "ChatGPT", Category: "ai"},
+	"api.openai.com":        {Service: "OpenAI API", Category: "ai"},
 	"oaistatic.com":         {Service: "ChatGPT", Role: roleCDN, Category: "ai"},
 	"oaiusercontent.com":    {Service: "ChatGPT", Category: "ai"},
 	"sora.com":              {Service: "Sora", Category: "ai"},
 	"claude.ai":             {Service: "Claude", Category: "ai"},
 	"claude.com":            {Service: "Claude", Category: "ai"},
 	"anthropic.com":         {Service: "Claude", Category: "ai"},
+	"api.anthropic.com":     {Service: "Anthropic API", Category: "ai"},
 	"claudeusercontent.com": {Service: "Claude", Category: "ai"},
 	"deepl.com":             {Service: "DeepL", Category: "ai"},
 	// Developer tooling and package registries.
